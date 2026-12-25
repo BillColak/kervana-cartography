@@ -1,299 +1,198 @@
 use rusqlite::Connection;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use tauri::State;
 
-use super::embeddings::{self, EmbeddingService, RetrievedContext};
-use super::models::ResearchJob;
-use super::prompts;
-use super::service::LlmService;
+use super::models::*;
+use super::{embeddings, prompts, service};
+use crate::db::{self, MarketNode, UpdateNodeInput};
 use crate::AppState;
 
-fn get_node_label(db: &Connection, node_id: &str) -> Result<String, String> {
-    db.query_row("SELECT label FROM nodes WHERE id = ?1", [node_id], |row| {
-        row.get::<_, String>(0)
-    })
-    .map_err(|e| format!("Node not found: {}", e))
-}
-
-fn get_node_ancestors(db: &Connection, node_id: &str) -> Vec<String> {
-    let mut ancestors = Vec::new();
-    let mut current_id = node_id.to_string();
-
-    loop {
-        let result = db.query_row(
-            "SELECT parent_id, label FROM nodes WHERE id = ?1",
-            [&current_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, String>(1)?,
-                ))
-            },
-        );
-
-        match result {
-            Ok((Some(parent_id), _label)) => {
-                // Get parent's label
-                if let Ok(parent_label) = db.query_row(
-                    "SELECT label FROM nodes WHERE id = ?1",
-                    [&parent_id],
-                    |row| row.get::<_, String>(0),
-                ) {
-                    ancestors.push(parent_label);
-                }
-                current_id = parent_id;
-            }
-            _ => break,
-        }
-    }
-
-    ancestors.reverse();
-    ancestors
-}
-
-/// Build RAG context string from retrieved similar nodes
-fn build_rag_context(contexts: &[RetrievedContext]) -> String {
-    if contexts.is_empty() {
+/// Notes from the most similar niches. Empty when this node hasn't been embedded.
+pub fn get_rag_context(conn: &Connection, node_id: &str) -> String {
+    let Some(emb) = embeddings::get_embedding(conn, node_id) else {
         return String::new();
-    }
-
-    contexts
+    };
+    embeddings::retrieve_context(conn, &emb.embedding, node_id, 5, 0.3)
         .iter()
         .map(|c| format!("[Relevance: {:.0}%]\n{}", c.score * 100.0, c.content))
         .collect::<Vec<_>>()
         .join("\n---\n")
 }
 
-/// Try to get RAG context for a node. Returns empty string if embeddings unavailable.
-fn get_rag_context(db: &Connection, node_id: &str, _node_label: &str) -> String {
-    // Try to get the node's embedding
-    let node_emb = embeddings::get_embedding(db, node_id);
-
-    let query_embedding = match node_emb {
-        Some(emb) => emb.embedding,
-        None => {
-            // No embedding for this node — can't do RAG
-            return String::new();
+fn build_prompts(conn: &Connection, node: &MarketNode, job_type: &str) -> Result<(String, String), String> {
+    let rag = get_rag_context(conn, &node.id);
+    Ok(match job_type {
+        "EXPAND" => {
+            let existing = db::child_labels(conn, &node.id)?;
+            (
+                prompts::expand_node_system(),
+                prompts::expand_node_user(&node.label, &db::ancestors(conn, &node.id), &existing, &rag),
+            )
         }
-    };
-
-    let contexts = embeddings::retrieve_context(
-        db,
-        &query_embedding,
-        node_id,
-        5,   // top-K
-        0.3, // min similarity threshold
-    );
-
-    build_rag_context(&contexts)
-}
-
-fn get_node_context(db: &Connection, node_id: &str) -> (Vec<String>, Vec<String>, String) {
-    let result = db.query_row(
-        "SELECT pain_points, audiences, markdown FROM nodes WHERE id = ?1",
-        [node_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        },
-    );
-
-    match result {
-        Ok((pp, aud, md)) => {
-            let pain_points: Vec<String> = serde_json::from_str(&pp).unwrap_or_default();
-            let audiences: Vec<String> = serde_json::from_str(&aud).unwrap_or_default();
-            (pain_points, audiences, md)
-        }
-        Err(_) => (Vec::new(), Vec::new(), String::new()),
-    }
-}
-
-fn create_job(db: &Connection, node_id: &str, job_type: &str) -> Result<ResearchJob, String> {
-    let id = format!("job_{}", chrono::Utc::now().timestamp_millis());
-    let now = chrono::Utc::now().timestamp_millis();
-
-    db.execute(
-        "INSERT INTO research_jobs (id, node_id, job_type, status, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 'QUEUED', ?4, ?5)",
-        rusqlite::params![&id, node_id, job_type, now, now],
-    )
-    .map_err(|e| format!("Failed to create job: {}", e))?;
-
-    Ok(ResearchJob {
-        id,
-        node_id: node_id.to_string(),
-        job_type: job_type.to_string(),
-        status: "QUEUED".to_string(),
-        result_json: None,
-        error_message: None,
-        created_at: now,
-        updated_at: now,
+        "PAIN_POINTS" => (
+            prompts::pain_points_system(),
+            prompts::pain_points_user(&node.label, &node.markdown, &rag),
+        ),
+        "VALIDATE" => (
+            prompts::validate_niche_system(),
+            prompts::validate_niche_user_rag(&node.label, &node.pain_points, &node.audiences, &rag),
+        ),
+        _ => return Err(format!("Invalid job type: {job_type}. Must be EXPAND, PAIN_POINTS, or VALIDATE")),
     })
 }
 
-fn update_job_status(db: &Connection, job_id: &str, status: &str, result_json: Option<&str>, error: Option<&str>) {
-    let now = chrono::Utc::now().timestamp_millis();
-    let _ = db.execute(
-        "UPDATE research_jobs SET status = ?1, result_json = ?2, error_message = ?3, updated_at = ?4 WHERE id = ?5",
-        rusqlite::params![status, result_json, error, now, job_id],
-    );
+fn typed<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|e| format!("The AI's answer was missing something ({e}). Try again."))
 }
 
-#[tauri::command]
-pub async fn start_research(
-    node_id: String,
-    job_type: String,
-    state: State<'_, AppState>,
-) -> Result<ResearchJob, String> {
-    // Validate job_type
-    if !["EXPAND", "PAIN_POINTS", "VALIDATE"].contains(&job_type.as_str()) {
-        return Err(format!("Invalid job type: {}. Must be EXPAND, PAIN_POINTS, or VALIDATE", job_type));
+fn to_json(value: &impl Serialize) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|e| e.to_string())
+}
+
+fn competition_level(intensity: f64) -> &'static str {
+    match intensity {
+        i if i < 0.34 => "low",
+        i if i < 0.67 => "medium",
+        _ => "high",
     }
+}
 
-    // Create the job
-    let job = {
-        let db = state.db.lock().unwrap();
-        create_job(&db, &node_id, &job_type)?
-    };
-
-    let job_id = job.id.clone();
-
-    // Update status to PROCESSING
-    {
-        let db = state.db.lock().unwrap();
-        update_job_status(&db, &job_id, "PROCESSING", None, None);
-    }
-
-    // Build prompts based on job type (with RAG context)
-    let (system_prompt, user_prompt) = {
-        let db = state.db.lock().unwrap();
-        let label = get_node_label(&db, &node_id)?;
-        let rag_context = get_rag_context(&db, &node_id, &label);
-
-        match job_type.as_str() {
-            "EXPAND" => {
-                let ancestors = get_node_ancestors(&db, &node_id);
-                (
-                    prompts::expand_node_system(),
-                    prompts::expand_node_user(&label, &ancestors, &rag_context),
-                )
+/// Check the answer has the right shape and copy its findings onto the node.
+/// Returns the cleaned JSON. Suggested sub-niches are only stored; the user picks which to add.
+fn apply_result(conn: &Connection, node_id: &str, job_type: &str, text: &str) -> Result<String, String> {
+    let value = service::parse_json(text)?;
+    let node = db::get_node(conn, node_id)?;
+    match job_type {
+        "EXPAND" => to_json(&typed::<ExpandNodeResponse>(value)?),
+        "PAIN_POINTS" => {
+            let result: PainPointsResponse = typed(value)?;
+            let mut pains = node.pain_points;
+            for p in &result.pain_points {
+                if !pains.iter().any(|have| have.eq_ignore_ascii_case(&p.frustration)) {
+                    pains.push(p.frustration.clone());
+                }
             }
-            "PAIN_POINTS" => {
-                let (_, _, markdown) = get_node_context(&db, &node_id);
-                (
-                    prompts::pain_points_system(),
-                    prompts::pain_points_user(&label, &markdown, &rag_context),
-                )
-            }
-            "VALIDATE" => {
-                let (pain_points, audiences, _) = get_node_context(&db, &node_id);
-                (
-                    prompts::validate_niche_system(),
-                    prompts::validate_niche_user_rag(&label, &pain_points, &audiences, &rag_context),
-                )
-            }
-            _ => return Err("Invalid job type".to_string()),
+            let status = if node.research_status == "complete" { "complete" } else { "in-progress" };
+            db::update_node(conn, node_id, &UpdateNodeInput {
+                pain_points: Some(pains),
+                research_status: Some(status.into()),
+                ..Default::default()
+            })?;
+            to_json(&result)
         }
-    };
-
-    // Call LLM
-    let service = LlmService::new()?;
-    let result = service.chat(&system_prompt, &user_prompt, &state.db).await;
-
-    // Update job with result
-    let db = state.db.lock().unwrap();
-    match result {
-        Ok(response) => {
-            update_job_status(&db, &job_id, "COMPLETED", Some(&response), None);
-            let mut completed_job = job;
-            completed_job.status = "COMPLETED".to_string();
-            completed_job.result_json = Some(response);
-            completed_job.updated_at = chrono::Utc::now().timestamp_millis();
-            Ok(completed_job)
-        }
-        Err(err) => {
-            update_job_status(&db, &job_id, "FAILED", None, Some(&err));
-            let mut failed_job = job;
-            failed_job.status = "FAILED".to_string();
-            failed_job.error_message = Some(err);
-            failed_job.updated_at = chrono::Utc::now().timestamp_millis();
-            Ok(failed_job)
+        _ => {
+            let result: ValidateResponse = typed(value)?;
+            let v = &result.validation;
+            db::update_node(conn, node_id, &UpdateNodeInput {
+                validation_score: Some(v.final_score.clamp(0.0, 100.0).round()),
+                competition: Some(competition_level(v.competition_intensity).into()),
+                research_status: Some("complete".into()),
+                ..Default::default()
+            })?;
+            to_json(&result)
         }
     }
 }
 
-#[tauri::command]
-pub fn get_research_status(job_id: String, state: State<AppState>) -> Result<ResearchJob, String> {
-    let db = state.db.lock().unwrap();
-    db.query_row(
-        "SELECT id, node_id, job_type, status, result_json, error_message, created_at, updated_at FROM research_jobs WHERE id = ?1",
-        [&job_id],
-        |row| {
-            Ok(ResearchJob {
-                id: row.get(0)?,
-                node_id: row.get(1)?,
-                job_type: row.get(2)?,
-                status: row.get(3)?,
-                result_json: row.get(4)?,
-                error_message: row.get(5)?,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
-            })
-        },
+const JOB_COLUMNS: &str = "id, node_id, job_type, status, result_json, error_message, created_at, updated_at";
+
+fn row_to_job(row: &rusqlite::Row) -> rusqlite::Result<ResearchJob> {
+    Ok(ResearchJob {
+        id: row.get(0)?,
+        node_id: row.get(1)?,
+        job_type: row.get(2)?,
+        status: row.get(3)?,
+        result_json: row.get(4)?,
+        error_message: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn save_job(conn: &Connection, node_id: &str, job_type: &str, result: &str) -> Result<ResearchJob, String> {
+    let id = db::new_id(conn, "job")?;
+    let now = db::now();
+    conn.execute(
+        "INSERT INTO research_jobs (id, node_id, job_type, status, result_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'COMPLETED', ?4, ?5, ?5)",
+        rusqlite::params![id, node_id, job_type, result, now],
     )
-    .map_err(|e| format!("Job not found: {}", e))
+    .map_err(|e| e.to_string())?;
+    conn.query_row(&format!("SELECT {JOB_COLUMNS} FROM research_jobs WHERE id = ?1"), [&id], row_to_job)
+        .map_err(|e| e.to_string())
+}
+
+/// Runs to the end before returning. Failures come back as errors and leave nothing behind.
+#[tauri::command]
+pub async fn start_research(node_id: String, job_type: String, state: State<'_, AppState>) -> Result<ResearchJob, String> {
+    let (system, user) = {
+        let conn = state.db.lock().unwrap();
+        build_prompts(&conn, &db::get_node(&conn, &node_id)?, &job_type)?
+    };
+    // Skip the cache: running it again means the user wants a different answer.
+    let reply = service::chat(&system, &user, true, true, &state.db).await?;
+    let conn = state.db.lock().unwrap();
+    let result = apply_result(&conn, &node_id, &job_type, &reply.text)?;
+    save_job(&conn, &node_id, &job_type, &result)
 }
 
 #[tauri::command]
-pub fn get_research_results(
-    node_id: String,
-    state: State<AppState>,
-) -> Result<Vec<ResearchJob>, String> {
-    let db = state.db.lock().unwrap();
-    let mut stmt = db
-        .prepare(
-            "SELECT id, node_id, job_type, status, result_json, error_message, created_at, updated_at
-             FROM research_jobs WHERE node_id = ?1 AND status = 'COMPLETED' ORDER BY created_at DESC",
-        )
+pub fn get_research_results(node_id: String, state: State<AppState>) -> Result<Vec<ResearchJob>, String> {
+    let conn = state.db.lock().unwrap();
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {JOB_COLUMNS} FROM research_jobs WHERE node_id = ?1 AND status = 'COMPLETED' ORDER BY created_at DESC"
+        ))
         .map_err(|e| e.to_string())?;
-
-    let jobs = stmt
-        .query_map([&node_id], |row| {
-            Ok(ResearchJob {
-                id: row.get(0)?,
-                node_id: row.get(1)?,
-                job_type: row.get(2)?,
-                status: row.get(3)?,
-                result_json: row.get(4)?,
-                error_message: row.get(5)?,
-                created_at: row.get(6)?,
-                updated_at: row.get(7)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(jobs)
+    let rows = stmt.query_map([&node_id], row_to_job).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn cancel_research(job_id: String, state: State<AppState>) -> Result<(), String> {
-    let db = state.db.lock().unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    let affected = db
-        .execute(
-            "UPDATE research_jobs SET status = 'FAILED', error_message = 'Cancelled by user', updated_at = ?1
-             WHERE id = ?2 AND status IN ('QUEUED', 'PROCESSING')",
-            rusqlite::params![now, &job_id],
-        )
-        .map_err(|e| e.to_string())?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    if affected == 0 {
-        return Err("Job not found or already completed".to_string());
+    fn setup() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_tables(&conn).unwrap();
+        crate::seed::seed_database(&conn).unwrap();
+        conn
     }
 
-    Ok(())
+    #[test]
+    fn findings_land_on_the_node() {
+        let conn = setup();
+        let pains = r#"```json
+{"pain_points":[{"frustration":"Too dear","severity":7},{"frustration":"too dear","severity":6.5}]}
+```"#;
+        apply_result(&conn, "health", "PAIN_POINTS", pains).unwrap();
+        let node = db::get_node(&conn, "health").unwrap();
+        assert_eq!(node.pain_points, ["Too dear"]);
+        assert_eq!(node.research_status, "in-progress");
+
+        let v = r#"{"validation":{"market_depth":0.5,"competition_intensity":0.8,"pain_severity":0.5,"monetization_potential":0.5,"final_score":71.6}}"#;
+        apply_result(&conn, "health", "VALIDATE", v).unwrap();
+        let node = db::get_node(&conn, "health").unwrap();
+        assert_eq!(node.validation_score, Some(72.0));
+        assert_eq!(node.competition.as_deref(), Some("high"));
+        assert_eq!(node.research_status, "complete");
+    }
+
+    #[test]
+    fn unusable_answers_change_nothing() {
+        let conn = setup();
+        let before = db::get_node(&conn, "health").unwrap();
+        assert!(apply_result(&conn, "health", "VALIDATE", r#"{"validation":{}}"#).is_err());
+        assert!(apply_result(&conn, "health", "PAIN_POINTS", "no idea").is_err());
+        assert_eq!(db::get_node(&conn, "health").unwrap(), before);
+    }
+
+    #[test]
+    fn jobs_are_stored() {
+        let conn = setup();
+        let job = save_job(&conn, "health", "EXPAND", "{}").unwrap();
+        assert_eq!((job.status.as_str(), job.node_id.as_str()), ("COMPLETED", "health"));
+        assert!(build_prompts(&conn, &db::get_node(&conn, "health").unwrap(), "NOPE").is_err());
+    }
 }

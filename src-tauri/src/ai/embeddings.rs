@@ -2,6 +2,9 @@ use sha2::{Digest, Sha256};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+use super::service::env_var;
+use crate::db::{self, MarketNode};
+
 // ─── Embedding provider detection ───
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,9 +89,9 @@ pub struct RetrievedContext {
 impl EmbeddingService {
     pub fn new() -> Result<Self, String> {
         // Prefer Gemini (free embedding API), fall back to OpenAI
-        if let Ok(key) = std::env::var("GEMINI_API_KEY") {
-            let model = std::env::var("GEMINI_EMBED_MODEL")
-                .unwrap_or_else(|_| "text-embedding-004".to_string());
+        if let Some(key) = env_var("GEMINI_API_KEY") {
+            let model = env_var("GEMINI_EMBED_MODEL")
+                .unwrap_or_else(|| "gemini-embedding-001".to_string());
             return Ok(Self {
                 client: reqwest::Client::new(),
                 provider: EmbeddingProvider::Gemini,
@@ -97,7 +100,7 @@ impl EmbeddingService {
             });
         }
 
-        if let Ok(key) = std::env::var("OPENAI_API_KEY") {
+        if let Some(key) = env_var("OPENAI_API_KEY") {
             let model = std::env::var("OPENAI_EMBED_MODEL")
                 .unwrap_or_else(|_| "text-embedding-3-small".to_string());
             return Ok(Self {
@@ -111,11 +114,8 @@ impl EmbeddingService {
         Err("No embedding API key found. Set GEMINI_API_KEY or OPENAI_API_KEY".to_string())
     }
 
-    pub fn provider_name(&self) -> &str {
-        match self.provider {
-            EmbeddingProvider::Gemini => "gemini",
-            EmbeddingProvider::OpenAi => "openai",
-        }
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     /// Generate embedding for a text string
@@ -128,8 +128,8 @@ impl EmbeddingService {
 
     async fn embed_gemini(&self, text: &str) -> Result<Vec<f32>, String> {
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:embedContent?key={}",
-            self.model, self.api_key
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:embedContent",
+            self.model
         );
 
         let request = GeminiEmbedRequest {
@@ -144,6 +144,7 @@ impl EmbeddingService {
         let response = self
             .client
             .post(&url)
+            .header("x-goog-api-key", &self.api_key)
             .json(&request)
             .send()
             .await
@@ -208,6 +209,14 @@ pub fn content_hash(text: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+/// Everything known about a node as plain text, including where it sits in the tree.
+pub fn node_text(conn: &Connection, node: &MarketNode) -> String {
+    build_node_text(
+        &node.label, &node.markdown, &node.tags, &node.pain_points, &node.audiences, &node.level,
+        &db::ancestors(conn, &node.id),
+    )
 }
 
 /// Build the embeddable text for a node — combines all meaningful fields
@@ -340,15 +349,6 @@ pub fn get_all_embeddings(conn: &Connection) -> Vec<NodeEmbedding> {
     .unwrap()
     .filter_map(|r| r.ok())
     .collect()
-}
-
-pub fn delete_embedding(conn: &Connection, node_id: &str) -> Result<(), String> {
-    conn.execute(
-        "DELETE FROM node_embeddings WHERE node_id = ?1",
-        [node_id],
-    )
-    .map_err(|e| format!("Failed to delete embedding: {}", e))?;
-    Ok(())
 }
 
 pub fn get_embedding_stats(conn: &Connection) -> (usize, usize) {
@@ -651,35 +651,9 @@ mod tests {
     }
 
     #[test]
-    fn test_delete_embedding() {
-        let conn = Connection::open_in_memory().unwrap();
-        db::init_tables(&conn).unwrap();
-
-        let now = chrono::Utc::now().timestamp_millis();
-        conn.execute(
-            "INSERT INTO nodes (id, label, level, color, created_at, updated_at) VALUES ('n1', 'A', 'niche', '#000', ?1, ?2)",
-            rusqlite::params![now, now],
-        ).unwrap();
-
-        store_embedding(&conn, &NodeEmbedding {
-            node_id: "n1".to_string(),
-            content_hash: "h".to_string(),
-            embedding: vec![1.0, 2.0],
-            model: "t".to_string(),
-            dimensions: 2,
-            created_at: now,
-        }).unwrap();
-
-        assert!(get_embedding(&conn, "n1").is_some());
-        delete_embedding(&conn, "n1").unwrap();
-        assert!(get_embedding(&conn, "n1").is_none());
-    }
-
-    #[test]
     fn test_provider_detection_no_keys() {
         std::env::remove_var("GEMINI_API_KEY");
         std::env::remove_var("OPENAI_API_KEY");
-        let result = EmbeddingService::new();
-        assert!(result.is_err());
+        assert!(EmbeddingService::new().is_err());
     }
 }

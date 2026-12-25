@@ -3,12 +3,15 @@
 
 mod ai;
 pub mod db;
+mod evaluate;
+mod export;
 mod import;
 pub mod seed;
 
-use rusqlite::{Connection, Result as SqliteResult};
+use rusqlite::Connection;
+use std::path::Path;
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{Manager, State};
 
 use db::{CreateNodeInput, MarketEdge, MarketNode, UpdateNodeInput};
 
@@ -16,8 +19,22 @@ pub struct AppState {
     pub db: Mutex<Connection>,
 }
 
-fn init_database() -> SqliteResult<Connection> {
-    let conn = Connection::open("kervana.db")?;
+/// Open the database in the app's data folder. KERVANA_DB points it at another file for testing.
+fn init_database(data_dir: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
+    let path = match std::env::var_os("KERVANA_DB") {
+        Some(p) => p.into(),
+        None => {
+            std::fs::create_dir_all(data_dir)?;
+            let path = data_dir.join("kervana.db");
+            // It used to live wherever the app was started from. Copy, so the old one stays as a backup.
+            let legacy = Path::new("kervana.db");
+            if !path.exists() && legacy.exists() {
+                std::fs::copy(legacy, &path)?;
+            }
+            path
+        }
+    };
+    let conn = Connection::open(path)?;
     db::init_tables(&conn)?;
     seed::seed_database(&conn)?;
     Ok(conn)
@@ -77,151 +94,58 @@ fn search_nodes(query: String, state: State<AppState>) -> Result<Vec<MarketNode>
     db::search_nodes(&conn, &query)
 }
 
-#[tauri::command]
-async fn embed_node(node_id: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let embed_service = ai::embeddings::EmbeddingService::new()?;
-
-    // Get node data
-    let (label, markdown, tags, pain_points, audiences, level, ancestors) = {
-        let db = state.db.lock().unwrap();
-        let node = db::get_node(&db, &node_id)?;
-        let tags: Vec<String> = node.tags.clone();
-        let pain_points: Vec<String> = node.pain_points.clone();
-        let audiences: Vec<String> = node.audiences.clone();
-
-        // Get ancestors
-        let mut anc = Vec::new();
-        let mut current_id = node.parent_id.clone();
-        while let Some(pid) = current_id {
-            if let Ok(parent) = db::get_node(&db, &pid) {
-                anc.push(parent.label.clone());
-                current_id = parent.parent_id.clone();
-            } else {
-                break;
-            }
+/// Embed a node unless its text is unchanged since last time. Returns whether it did.
+async fn embed(service: &ai::embeddings::EmbeddingService, node_id: &str, state: &AppState) -> Result<bool, String> {
+    use ai::embeddings::*;
+    let (text, hash) = {
+        let conn = state.db.lock().unwrap();
+        let text = node_text(&conn, &db::get_node(&conn, node_id)?);
+        // The model is part of the hash: vectors from different models can't be compared.
+        let hash = content_hash(&format!("{}\n{text}", service.model()));
+        if get_embedding(&conn, node_id).is_some_and(|e| e.content_hash == hash) {
+            return Ok(false);
         }
-        anc.reverse();
-
-        (node.label, node.markdown, tags, pain_points, audiences, node.level, anc)
+        (text, hash)
     };
+    let embedding = service.embed(&text).await?;
+    store_embedding(&state.db.lock().unwrap(), &NodeEmbedding {
+        node_id: node_id.to_string(),
+        content_hash: hash,
+        dimensions: embedding.len(),
+        embedding,
+        model: service.model().to_string(),
+        created_at: db::now(),
+    })?;
+    Ok(true)
+}
 
-    // Build text to embed
-    let text = ai::embeddings::build_node_text(&label, &markdown, &tags, &pain_points, &audiences, &level, &ancestors);
-    let hash = ai::embeddings::content_hash(&text);
-
-    // Check if already embedded with same content
-    {
-        let db = state.db.lock().unwrap();
-        if let Some(existing) = ai::embeddings::get_embedding(&db, &node_id) {
-            if existing.content_hash == hash {
-                return Ok(serde_json::json!({
-                    "status": "cached",
-                    "node_id": node_id,
-                    "dimensions": existing.dimensions,
-                }));
-            }
-        }
-    }
-
-    // Generate embedding
-    let embedding = embed_service.embed(&text).await?;
-    let dimensions = embedding.len();
-
-    // Store
-    {
-        let db = state.db.lock().unwrap();
-        ai::embeddings::store_embedding(&db, &ai::embeddings::NodeEmbedding {
-            node_id: node_id.clone(),
-            content_hash: hash,
-            embedding,
-            model: embed_service.provider_name().to_string(),
-            dimensions,
-            created_at: chrono::Utc::now().timestamp_millis(),
-        })?;
-    }
-
-    Ok(serde_json::json!({
-        "status": "embedded",
-        "node_id": node_id,
-        "dimensions": dimensions,
-    }))
+#[tauri::command]
+async fn embed_node(node_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    embed(&ai::embeddings::EmbeddingService::new()?, &node_id, &state).await
 }
 
 #[tauri::command]
 async fn embed_all_nodes(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let embed_service = ai::embeddings::EmbeddingService::new()?;
-
-    let nodes = {
-        let db = state.db.lock().unwrap();
-        db::get_all_nodes(&db)?
-    };
-
-    let mut embedded = 0;
-    let mut skipped = 0;
-    let mut errors = 0;
-
+    let service = ai::embeddings::EmbeddingService::new()?;
+    let nodes = db::get_all_nodes(&state.db.lock().unwrap())?;
+    let (mut embedded, mut skipped, mut errors) = (0, 0, 0);
+    let mut last_error = None;
     for node in &nodes {
-        // Get ancestors
-        let ancestors = {
-            let db = state.db.lock().unwrap();
-            let mut anc = Vec::new();
-            let mut current_id = node.parent_id.clone();
-            while let Some(pid) = current_id {
-                if let Ok(parent) = db::get_node(&db, &pid) {
-                    anc.push(parent.label.clone());
-                    current_id = parent.parent_id.clone();
-                } else {
-                    break;
-                }
-            }
-            anc.reverse();
-            anc
-        };
-
-        let text = ai::embeddings::build_node_text(
-            &node.label, &node.markdown, &node.tags, &node.pain_points, &node.audiences, &node.level, &ancestors,
-        );
-        let hash = ai::embeddings::content_hash(&text);
-
-        // Check cache
-        let needs_embed = {
-            let db = state.db.lock().unwrap();
-            match ai::embeddings::get_embedding(&db, &node.id) {
-                Some(existing) => existing.content_hash != hash,
-                None => true,
-            }
-        };
-
-        if !needs_embed {
-            skipped += 1;
-            continue;
-        }
-
-        match embed_service.embed(&text).await {
-            Ok(embedding) => {
-                let dimensions = embedding.len();
-                let db = state.db.lock().unwrap();
-                let _ = ai::embeddings::store_embedding(&db, &ai::embeddings::NodeEmbedding {
-                    node_id: node.id.clone(),
-                    content_hash: hash,
-                    embedding,
-                    model: embed_service.provider_name().to_string(),
-                    dimensions,
-                    created_at: chrono::Utc::now().timestamp_millis(),
-                });
-                embedded += 1;
-            }
-            Err(_) => {
+        match embed(&service, &node.id, &state).await {
+            Ok(true) => embedded += 1,
+            Ok(false) => skipped += 1,
+            Err(e) => {
                 errors += 1;
+                last_error = Some(e);
             }
         }
     }
-
     Ok(serde_json::json!({
         "total": nodes.len(),
         "embedded": embedded,
         "skipped": skipped,
         "errors": errors,
+        "lastError": last_error,
     }))
 }
 
@@ -268,30 +192,23 @@ fn find_similar_nodes(node_id: String, top_k: Option<usize>, state: State<AppSta
 }
 
 #[tauri::command]
-fn get_ai_provider() -> Result<serde_json::Value, String> {
-    match ai::service::LlmService::new() {
-        Ok(service) => Ok(serde_json::json!({
-            "provider": service.provider_name(),
-            "available": true,
-        })),
-        Err(_) => Ok(serde_json::json!({
-            "provider": null,
-            "available": false,
-            "hint": "Set ANTHROPIC_API_KEY or GEMINI_API_KEY"
-        })),
-    }
+fn get_ai_provider() -> serde_json::Value {
+    let provider = ai::service::providers().first().map(|p| p.name);
+    serde_json::json!({ "provider": provider, "available": provider.is_some() })
 }
 
 fn main() {
     // Load .env from project root (two levels up from src-tauri binary)
     dotenvy::dotenv().ok();
 
-    let conn = init_database().expect("Failed to initialize database");
-
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .manage(AppState {
-            db: Mutex::new(conn),
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            // The installed app has no project folder, so its keys go next to the database.
+            dotenvy::from_path(dir.join(".env")).ok();
+            app.manage(AppState { db: Mutex::new(init_database(&dir)?) });
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_all_nodes,
@@ -304,10 +221,17 @@ fn main() {
             delete_edge,
             search_nodes,
             ai::research::start_research,
-            ai::research::get_research_status,
             ai::research::get_research_results,
-            ai::research::cancel_research,
             import::import_obsidian_canvas,
+            export::export_obsidian,
+            evaluate::get_evaluation,
+            evaluate::run_framework,
+            evaluate::save_framework,
+            evaluate::get_founder_profile,
+            evaluate::save_founder_profile,
+            evaluate::get_steps,
+            evaluate::save_step,
+            evaluate::draft_step,
             get_ai_provider,
             embed_node,
             embed_all_nodes,

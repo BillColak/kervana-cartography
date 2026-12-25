@@ -24,7 +24,7 @@ Guidelines:
         .to_string()
 }
 
-pub fn expand_node_user(node_label: &str, ancestors: &[String], rag_context: &str) -> String {
+pub fn expand_node_user(node_label: &str, ancestors: &[String], existing: &[String], rag_context: &str) -> String {
     let path = if ancestors.is_empty() {
         node_label.to_string()
     } else {
@@ -38,6 +38,10 @@ pub fn expand_node_user(node_label: &str, ancestors: &[String], rag_context: &st
         "Market path: {}\n\nSuggest 3-5 sub-niches under \"{}\" that represent specific, profitable market segments worth exploring.",
         path, node_label
     );
+
+    if !existing.is_empty() {
+        prompt.push_str(&format!("\n\nAlready on the map, so do not repeat: {}", existing.join(", ")));
+    }
 
     if !rag_context.is_empty() {
         prompt.push_str(&format!(
@@ -57,7 +61,7 @@ Return ONLY valid JSON matching this schema:
   "pain_points": [
     {
       "frustration": "string - what the customer is frustrated about",
-      "user_quote": "string - a realistic quote from someone experiencing this pain",
+      "user_quote": "string - how someone with this pain might put it (made up, not a real quote)",
       "why_solutions_fail": "string - why current solutions don't adequately address this",
       "severity": 1-10
     }
@@ -65,8 +69,7 @@ Return ONLY valid JSON matching this schema:
 }
 
 Guidelines:
-- Pain points should be specific and validated by real market signals
-- User quotes should sound authentic and emotional
+- Pain points should be specific. You have no web access, so never claim a source or a study
 - Severity 1-3 is mild inconvenience, 4-6 is moderate frustration, 7-10 is urgent problem
 - Focus on pain points that represent business opportunities"#
         .to_string()
@@ -130,12 +133,10 @@ pub fn validate_niche_user(
         audiences.join(", ")
     };
 
-    let mut prompt = format!(
+    format!(
         "Niche: {}\nKnown pain points: {}\nTarget audiences: {}\n\nScore the market viability of \"{}\" considering the available information.",
         node_label, pains, auds, node_label
-    );
-
-    prompt
+    )
 }
 
 pub fn validate_niche_user_rag(
@@ -171,14 +172,15 @@ mod tests {
 
     #[test]
     fn test_expand_user_with_ancestors() {
-        let result = expand_node_user("Fitness", &["Health".to_string(), "Wellness".to_string()], "");
+        let result = expand_node_user("Fitness", &["Health".to_string(), "Wellness".to_string()], &["Yoga".to_string()], "");
         assert!(result.contains("Health > Wellness > Fitness"));
+        assert!(result.contains("do not repeat: Yoga"));
         assert!(result.contains("sub-niches under \"Fitness\""));
     }
 
     #[test]
     fn test_expand_user_no_ancestors() {
-        let result = expand_node_user("Health", &[], "");
+        let result = expand_node_user("Health", &[], &[], "");
         assert!(result.contains("Market path: Health"));
         assert!(result.contains("sub-niches under \"Health\""));
         assert!(!result.contains(" > "));
@@ -186,7 +188,7 @@ mod tests {
 
     #[test]
     fn test_expand_user_with_rag_context() {
-        let result = expand_node_user("Fitness", &["Health".to_string()], "## Nutrition\nTags: diet, food");
+        let result = expand_node_user("Fitness", &["Health".to_string()], &[], "## Nutrition\nTags: diet, food");
         assert!(result.contains("EXISTING RESEARCH CONTEXT"));
         assert!(result.contains("Nutrition"));
     }

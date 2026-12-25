@@ -1,9 +1,10 @@
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use tauri::State;
 
-use crate::AppState;
+use crate::{db, export, AppState};
 
 /// Obsidian canvas node format
 #[derive(Debug, Deserialize)]
@@ -44,6 +45,7 @@ pub struct ImportResult {
     pub nodes_imported: usize,
     pub edges_imported: usize,
     pub files_read: usize,
+    pub already_present: usize,
     pub errors: Vec<String>,
 }
 
@@ -53,10 +55,11 @@ fn obsidian_color_to_hex(color: &str) -> &str {
         "1" => "#EF4444", // red
         "2" => "#F97316", // orange
         "3" => "#EAB308", // yellow
-        "4" => "#22C55E", // green
-        "5" => "#06B6D4", // cyan
-        "6" => "#8B5CF6", // purple
-        _ => "#6B7280",   // gray default
+        // The market vault uses 4, 5 and 6 for Health, Wealth and the root.
+        "4" => "#06B6D4", // cyan
+        "5" => "#A855F7", // purple
+        hex if hex.starts_with('#') => hex,
+        _ => "#6B7280", // gray
     }
 }
 
@@ -75,6 +78,45 @@ fn determine_level(depth: usize) -> &'static str {
 fn read_markdown(vault_path: &Path, file_path: &str) -> Option<String> {
     let full_path = vault_path.join(file_path);
     std::fs::read_to_string(&full_path).ok()
+}
+
+/// Values of the `tags` property at the top of a note, as a list or on one line.
+fn parse_tags(markdown: &str) -> Vec<String> {
+    let mut lines = markdown.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return Vec::new();
+    }
+    let mut tags = Vec::new();
+    let mut inside = false;
+    for line in lines.take_while(|l| l.trim() != "---") {
+        if let Some(rest) = line.strip_prefix("tags:") {
+            inside = true;
+            tags.extend(rest.trim_matches([' ', '[', ']']).split(',').map(clean));
+        } else if inside && line.trim_start().starts_with("- ") {
+            tags.push(clean(line.trim_start().trim_start_matches("- ")));
+        } else {
+            inside = false;
+        }
+    }
+    tags.retain(|t| !t.is_empty());
+    tags
+}
+
+fn clean(s: &str) -> String {
+    s.replace("**", "").trim().trim_matches('"').trim().to_string()
+}
+
+/// Top-level bullets under a `## heading`.
+fn parse_bullets(markdown: &str, heading: &str) -> Vec<String> {
+    markdown
+        .lines()
+        .skip_while(|l| !l.strip_prefix("## ").is_some_and(|h| h.trim().eq_ignore_ascii_case(heading)))
+        .skip(1)
+        .take_while(|l| !l.starts_with("## ") && !l.starts_with("# "))
+        .filter_map(|l| l.strip_prefix("- "))
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// Extract label from file path (filename without extension)
@@ -99,9 +141,9 @@ fn build_depth_map(edges: &[ObsidianEdge], root_ids: &[String]) -> HashMap<Strin
     }
 
     // BFS from roots
-    let mut queue: Vec<(String, usize)> = root_ids.iter().map(|id| (id.clone(), 0)).collect();
+    let mut queue: VecDeque<(String, usize)> = root_ids.iter().map(|id| (id.clone(), 0)).collect();
 
-    while let Some((node_id, depth)) = queue.pop() {
+    while let Some((node_id, depth)) = queue.pop_front() {
         if depths.contains_key(&node_id) {
             continue;
         }
@@ -110,7 +152,7 @@ fn build_depth_map(edges: &[ObsidianEdge], root_ids: &[String]) -> HashMap<Strin
         if let Some(children) = children_map.get(&node_id) {
             for child in children {
                 if !depths.contains_key(child) {
-                    queue.push((child.clone(), depth + 1));
+                    queue.push_back((child.clone(), depth + 1));
                 }
             }
         }
@@ -128,6 +170,8 @@ fn build_parent_map(edges: &[ObsidianEdge]) -> HashMap<String, String> {
     parents
 }
 
+/// Copy a canvas and its notes into the app. Node ids are kept, so importing the same canvas again
+/// only adds what is new and leaves work done in the app alone. `clear_existing` starts over.
 #[tauri::command]
 pub fn import_obsidian_canvas(
     canvas_path: String,
@@ -135,163 +179,103 @@ pub fn import_obsidian_canvas(
     clear_existing: bool,
     state: State<AppState>,
 ) -> Result<ImportResult, String> {
-    let canvas_content = std::fs::read_to_string(&canvas_path)
-        .map_err(|e| format!("Failed to read canvas file: {}", e))?;
+    let content = std::fs::read_to_string(&canvas_path).map_err(|e| format!("Failed to read canvas file: {e}"))?;
+    import(&state.db.lock().unwrap(), &content, Path::new(&vault_path), clear_existing)
+}
 
-    let canvas: ObsidianCanvas = serde_json::from_str(&canvas_content)
-        .map_err(|e| format!("Failed to parse canvas JSON: {}", e))?;
+pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: bool) -> Result<ImportResult, String> {
+    let mut canvas: ObsidianCanvas =
+        serde_json::from_str(canvas).map_err(|e| format!("Failed to parse canvas JSON: {e}"))?;
+    // Groups and web links aren't niches.
+    canvas.nodes.retain(|n| n.file.is_some() || n.text.is_some());
+    if canvas.nodes.is_empty() {
+        return Err("There are no notes in this canvas.".into());
+    }
+    let ids: HashSet<&str> = canvas.nodes.iter().map(|n| n.id.as_str()).collect();
+    canvas.edges.retain(|e| ids.contains(e.from_node.as_str()) && ids.contains(e.to_node.as_str()));
 
-    let vault = Path::new(&vault_path);
-    let conn = state.db.lock().unwrap();
-
-    // Optionally clear existing data
+    // One transaction: a failed import must not leave the old map deleted.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     if clear_existing {
-        conn.execute_batch(
-            "DELETE FROM research_jobs; DELETE FROM edges; DELETE FROM nodes; DELETE FROM nodes_fts;",
-        )
-        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM nodes", []).map_err(|e| e.to_string())?;
     }
 
-    let mut errors = Vec::new();
-    let mut nodes_imported = 0;
-    let mut edges_imported = 0;
-    let mut files_read = 0;
-
-    // Find root nodes (nodes that are not targets of any edge)
-    let child_ids: std::collections::HashSet<String> = canvas.edges.iter().map(|e| e.to_node.clone()).collect();
-    let root_ids: Vec<String> = canvas
+    let parent_map = build_parent_map(&canvas.edges);
+    let root_ids: Vec<String> =
+        canvas.nodes.iter().filter(|n| !parent_map.contains_key(&n.id)).map(|n| n.id.clone()).collect();
+    let depth_map = build_depth_map(&canvas.edges, &root_ids);
+    let colors: HashMap<&str, &str> = canvas
         .nodes
         .iter()
-        .filter(|n| !child_ids.contains(&n.id))
-        .map(|n| n.id.clone())
+        .map(|n| (n.id.as_str(), n.color.as_deref().map_or("#6B7280", obsidian_color_to_hex)))
         .collect();
 
-    let depth_map = build_depth_map(&canvas.edges, &root_ids);
-    let parent_map = build_parent_map(&canvas.edges);
+    let mut result =
+        ImportResult { nodes_imported: 0, edges_imported: 0, files_read: 0, already_present: 0, errors: Vec::new() };
+    let mut added = HashSet::new();
+    let now = db::now();
 
-    // Map obsidian IDs to new IDs
-    let mut id_map: HashMap<String, String> = HashMap::new();
-    let now = chrono::Utc::now().timestamp_millis();
-
-    // Import nodes
     for node in &canvas.nodes {
-        let label = if let Some(file) = &node.file {
-            label_from_file(file)
-        } else if let Some(text) = &node.text {
-            text.lines().next().unwrap_or("Untitled").to_string()
+        if db::get_node(&tx, &node.id).is_ok() {
+            result.already_present += 1;
+            continue;
+        }
+
+        let (label, mut markdown) = if let Some(file) = &node.file {
+            let text = read_markdown(vault, file);
+            match text {
+                Some(_) => result.files_read += 1,
+                None => result.errors.push(format!("Could not read: {file}")),
+            }
+            (label_from_file(file), text.unwrap_or_default().replace("\r\n", "\n"))
         } else {
-            "Untitled".to_string()
+            let text = node.text.clone().unwrap_or_default();
+            let label = text.lines().next().unwrap_or("").trim_start_matches('#').trim().to_string();
+            (if label.is_empty() { "Untitled".to_string() } else { label }, text)
         };
+        // Our own export adds results below this line; they already live in the database.
+        if let Some(at) = markdown.find(export::RESULTS_MARKER) {
+            markdown.truncate(markdown[..at].trim_end().len());
+        }
 
-        let color = node
-            .color
-            .as_deref()
-            .map(obsidian_color_to_hex)
-            .unwrap_or("#6B7280");
-
+        let pains = parse_bullets(&markdown, "Pain Points");
         let depth = depth_map.get(&node.id).copied().unwrap_or(0);
-        let level = determine_level(depth);
-
-        let new_id = if clear_existing {
-            node.id.clone() // Preserve original IDs when clearing
-        } else {
-            format!("obs_{}_{}", node.id, now)
-        };
-
-        let parent_id = parent_map.get(&node.id).and_then(|pid| {
-            if clear_existing {
-                Some(pid.clone())
-            } else {
-                id_map.get(pid).cloned()
-            }
-        });
-
-        // Read markdown from file
-        let mut markdown = String::new();
-        if let Some(file) = &node.file {
-            if let Some(content) = read_markdown(vault, file) {
-                markdown = content;
-                files_read += 1;
-            } else {
-                errors.push(format!("Could not read: {}", file));
-            }
-        } else if let Some(text) = &node.text {
-            markdown = text.clone();
-        }
-
-        let result = conn.execute(
-            "INSERT OR REPLACE INTO nodes (id, label, level, color, markdown, parent_id, x, y, width, height, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        tx.execute(
+            "INSERT INTO nodes (id, label, level, color, markdown, tags, pain_points, audiences, research_status,
+                                parent_id, x, y, width, height, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
             rusqlite::params![
-                &new_id, &label, level, color, &markdown,
-                &parent_id,
+                node.id,
+                label,
+                determine_level(depth),
+                colors[node.id.as_str()],
+                markdown,
+                serde_json::json!(parse_tags(&markdown)).to_string(),
+                serde_json::json!(pains).to_string(),
+                serde_json::json!(parse_bullets(&markdown, "Target Audiences")).to_string(),
+                if pains.is_empty() { "not-started" } else { "in-progress" },
+                parent_map.get(&node.id),
                 node.x, node.y, node.width, node.height,
-                now, now
+                now,
             ],
-        );
-
-        match result {
-            Ok(_) => {
-                // Update FTS
-                let _ = conn.execute(
-                    "INSERT OR REPLACE INTO nodes_fts (id, label, markdown) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![&new_id, &label, &markdown],
-                );
-                id_map.insert(node.id.clone(), new_id);
-                nodes_imported += 1;
-            }
-            Err(e) => {
-                errors.push(format!("Failed to import node '{}': {}", label, e));
-            }
-        }
+        )
+        .map_err(|e| format!("Failed to import '{label}': {e}"))?;
+        added.insert(node.id.as_str());
+        result.nodes_imported += 1;
     }
 
-    // Import edges
-    for edge in &canvas.edges {
-        let source = if clear_existing {
-            Some(edge.from_node.clone())
-        } else {
-            id_map.get(&edge.from_node).cloned()
-        };
-
-        let target = if clear_existing {
-            Some(edge.to_node.clone())
-        } else {
-            id_map.get(&edge.to_node).cloned()
-        };
-
-        if let (Some(source_id), Some(target_id)) = (source, target) {
-            // Get color from source node
-            let source_node = canvas.nodes.iter().find(|n| n.id == edge.from_node);
-            let color = source_node
-                .and_then(|n| n.color.as_deref())
-                .map(obsidian_color_to_hex)
-                .unwrap_or("#6B7280");
-
-            let edge_id = if clear_existing {
-                format!("edge_{}_{}", source_id, target_id)
-            } else {
-                format!("edge_{}_{}_{}", source_id, target_id, now)
-            };
-
-            let result = conn.execute(
-                "INSERT OR REPLACE INTO edges (id, source_id, target_id, color) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![&edge_id, &source_id, &target_id, color],
-            );
-
-            match result {
-                Ok(_) => edges_imported += 1,
-                Err(e) => errors.push(format!("Failed to import edge: {}", e)),
-            }
-        }
+    // One edge per child, matching parent_id.
+    for (child, parent) in parent_map.iter().filter(|(child, _)| added.contains(child.as_str())) {
+        tx.execute(
+            "INSERT INTO edges (id, source_id, target_id, color) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![format!("edge_{parent}_{child}"), parent, child, colors[parent.as_str()]],
+        )
+        .map_err(|e| e.to_string())?;
+        result.edges_imported += 1;
     }
 
-    Ok(ImportResult {
-        nodes_imported,
-        edges_imported,
-        files_read,
-        errors,
-    })
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -301,8 +285,9 @@ mod tests {
     #[test]
     fn test_obsidian_color_mapping() {
         assert_eq!(obsidian_color_to_hex("1"), "#EF4444");
-        assert_eq!(obsidian_color_to_hex("4"), "#22C55E");
-        assert_eq!(obsidian_color_to_hex("6"), "#8B5CF6");
+        assert_eq!(obsidian_color_to_hex("4"), "#06B6D4");
+        assert_eq!(obsidian_color_to_hex("6"), "#6B7280");
+        assert_eq!(obsidian_color_to_hex("#123456"), "#123456");
         assert_eq!(obsidian_color_to_hex("99"), "#6B7280");
     }
 
@@ -347,6 +332,46 @@ mod tests {
         assert_eq!(depths.get("root"), Some(&0));
         assert_eq!(depths.get("child"), Some(&1));
         assert_eq!(depths.get("grandchild"), Some(&2));
+    }
+
+    #[test]
+    fn test_parse_note_sections() {
+        let note = "---\ntags:\n  - health\n  - niche\naliases: x\n---\n\n# T\n\n## Pain Points\n\n- **Cost** - too dear\n  - nested\n-\n\n## Target Audiences\n- Parents\n";
+        assert_eq!(parse_tags(note), ["health", "niche"]);
+        assert_eq!(parse_tags("---\ntags: [a, b]\n---"), ["a", "b"]);
+        assert!(parse_tags("no frontmatter\ntags: x").is_empty());
+        assert_eq!(parse_bullets(note, "Pain Points"), ["Cost - too dear"]);
+        assert_eq!(parse_bullets(note, "Target Audiences"), ["Parents"]);
+        assert!(parse_bullets(note, "Notes").is_empty());
+    }
+
+    #[test]
+    fn test_importing_twice_keeps_work_done_in_the_app() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_tables(&conn).unwrap();
+        let canvas = |extra: &str| format!(
+            r##"{{"nodes":[{{"id":"a","type":"text","text":"# Top","x":0,"y":0,"width":1,"height":1,"color":"4"}},
+               {{"id":"g","type":"group","x":0,"y":0,"width":1,"height":1}},
+               {{"id":"b","type":"text","text":"Kid","x":0,"y":0,"width":1,"height":1}}{extra}],
+               "edges":[{{"id":"e","fromNode":"a","toNode":"b"}},{{"id":"f","fromNode":"a","toNode":"c"}}]}}"##
+        );
+        let vault = Path::new(".");
+        let first = import(&conn, &canvas(""), vault, false).unwrap();
+        assert_eq!((first.nodes_imported, first.edges_imported), (2, 1));
+        assert_eq!(db::get_node(&conn, "a").unwrap().label, "Top");
+        assert_eq!(db::get_node(&conn, "b").unwrap().level, "core-market");
+
+        db::update_node(&conn, "b", &db::UpdateNodeInput { markdown: Some("mine".into()), ..Default::default() }).unwrap();
+        let more = r#",{"id":"c","type":"text","text":"New","x":0,"y":0,"width":1,"height":1}"#;
+        let second = import(&conn, &canvas(more), vault, false).unwrap();
+        assert_eq!((second.nodes_imported, second.already_present), (1, 2));
+        assert_eq!(db::get_node(&conn, "b").unwrap().markdown, "mine");
+
+        // Nothing is lost when the file is no good, even in replace mode.
+        assert!(import(&conn, r#"{"nodes":[],"edges":[]}"#, vault, true).is_err());
+        assert_eq!(db::get_all_nodes(&conn).unwrap().len(), 3);
+        import(&conn, &canvas(""), vault, true).unwrap();
+        assert_eq!(db::get_node(&conn, "b").unwrap().markdown, "Kid");
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub struct MarketNode {
     pub height: f64,
     pub created_at: i64,
     pub updated_at: i64,
+    pub fit_score: Option<f64>,
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -49,6 +51,8 @@ pub struct CreateNodeInput {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateNodeInput {
     pub label: Option<String>,
+    pub color: Option<String>,
+    pub collapsed: Option<bool>,
     pub markdown: Option<String>,
     pub tags: Option<Vec<String>>,
     pub pain_points: Option<Vec<String>>,
@@ -59,6 +63,15 @@ pub struct UpdateNodeInput {
     pub research_status: Option<String>,
     pub x: Option<f64>,
     pub y: Option<f64>,
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn new_id(conn: &Connection, prefix: &str) -> Result<String, String> {
+    conn.query_row("SELECT ?1 || '_' || lower(hex(randomblob(8)))", [prefix], |r| r.get(0))
+        .map_err(|e| e.to_string())
 }
 
 pub fn init_tables(conn: &Connection) -> SqliteResult<()> {
@@ -110,6 +123,61 @@ pub fn init_tables(conn: &Connection) -> SqliteResult<()> {
             content_rowid='rowid'
         )",
         [],
+    )?;
+
+    // Columns added after the first release.
+    for (name, definition) in [("fit_score", "REAL"), ("collapsed", "INTEGER NOT NULL DEFAULT 0")] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('nodes') WHERE name = ?1)",
+            [name],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            conn.execute(&format!("ALTER TABLE nodes ADD COLUMN {name} {definition}"), [])?;
+        }
+    }
+
+    // Triggers keep the search index in step with every write. The rebuild repairs indexes
+    // written before the triggers existed.
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS nodes_fts_insert AFTER INSERT ON nodes BEGIN
+            INSERT INTO nodes_fts(rowid, id, label, markdown) VALUES (new.rowid, new.id, new.label, new.markdown);
+         END;
+         CREATE TRIGGER IF NOT EXISTS nodes_fts_delete AFTER DELETE ON nodes BEGIN
+            INSERT INTO nodes_fts(nodes_fts, rowid, id, label, markdown)
+            VALUES ('delete', old.rowid, old.id, old.label, old.markdown);
+         END;
+         CREATE TRIGGER IF NOT EXISTS nodes_fts_update AFTER UPDATE OF label, markdown ON nodes BEGIN
+            INSERT INTO nodes_fts(nodes_fts, rowid, id, label, markdown)
+            VALUES ('delete', old.rowid, old.id, old.label, old.markdown);
+            INSERT INTO nodes_fts(rowid, id, label, markdown) VALUES (new.rowid, new.id, new.label, new.markdown);
+         END;
+         INSERT INTO nodes_fts(nodes_fts) VALUES ('rebuild');",
+    )?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS framework_results (
+            node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+            framework TEXT NOT NULL,
+            score REAL NOT NULL,
+            data TEXT NOT NULL,
+            model TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (node_id, framework)
+         );
+         CREATE TABLE IF NOT EXISTS step_results (
+            node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+            step INTEGER NOT NULL,
+            notes TEXT NOT NULL,
+            content TEXT NOT NULL,
+            accepted INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (node_id, step)
+         );
+         CREATE TABLE IF NOT EXISTS founder_profile (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            data TEXT NOT NULL
+         );",
     )?;
 
     conn.execute(
@@ -176,6 +244,8 @@ fn row_to_node(row: &rusqlite::Row) -> rusqlite::Result<MarketNode> {
         height: row.get(16)?,
         created_at: row.get(17)?,
         updated_at: row.get(18)?,
+        fit_score: row.get("fit_score")?,
+        collapsed: row.get("collapsed")?,
     })
 }
 
@@ -199,8 +269,8 @@ pub fn get_node(conn: &Connection, id: &str) -> Result<MarketNode, String> {
 }
 
 pub fn create_node(conn: &Connection, input: &CreateNodeInput) -> Result<MarketNode, String> {
-    let id = format!("node_{}", chrono::Utc::now().timestamp_millis());
-    let now = chrono::Utc::now().timestamp_millis();
+    let id = new_id(conn, "node")?;
+    let now = now();
     let x = input.x.unwrap_or(0.0);
     let y = input.y.unwrap_or(0.0);
 
@@ -211,18 +281,11 @@ pub fn create_node(conn: &Connection, input: &CreateNodeInput) -> Result<MarketN
     )
     .map_err(|e| e.to_string())?;
 
-    // Sync FTS
-    conn.execute(
-        "INSERT INTO nodes_fts (id, label, markdown) VALUES (?1, ?2, '')",
-        rusqlite::params![&id, &input.label],
-    )
-    .map_err(|e| e.to_string())?;
-
     get_node(conn, &id)
 }
 
 pub fn update_node(conn: &Connection, id: &str, input: &UpdateNodeInput) -> Result<MarketNode, String> {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = now();
 
     let mut updates = Vec::new();
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -230,6 +293,14 @@ pub fn update_node(conn: &Connection, id: &str, input: &UpdateNodeInput) -> Resu
     if let Some(label) = &input.label {
         updates.push("label = ?");
         params.push(Box::new(label.clone()));
+    }
+    if let Some(color) = &input.color {
+        updates.push("color = ?");
+        params.push(Box::new(color.clone()));
+    }
+    if let Some(collapsed) = input.collapsed {
+        updates.push("collapsed = ?");
+        params.push(Box::new(collapsed));
     }
     if let Some(markdown) = &input.markdown {
         updates.push("markdown = ?");
@@ -289,10 +360,43 @@ pub fn update_node(conn: &Connection, id: &str, input: &UpdateNodeInput) -> Resu
     get_node(conn, id)
 }
 
+/// Delete a node and everything under it. Edges, embeddings and results go with them.
 pub fn delete_node(conn: &Connection, id: &str) -> Result<(), String> {
-    conn.execute("DELETE FROM nodes WHERE id = ?1", [id])
-        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "WITH RECURSIVE sub(id) AS (
+            SELECT ?1 UNION SELECT n.id FROM nodes n JOIN sub ON n.parent_id = sub.id
+         ) DELETE FROM nodes WHERE id IN (SELECT id FROM sub)",
+        [id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// (id, label) of everything above a node, nearest first. Stops at 50 in case of a loop.
+fn above(conn: &Connection, id: &str) -> Vec<(String, String)> {
+    let run = || -> SqliteResult<Vec<_>> {
+        conn.prepare(
+            "WITH RECURSIVE up(id, label, parent_id, depth) AS (
+                SELECT id, label, parent_id, 0 FROM nodes WHERE id = ?1
+                UNION ALL
+                SELECT n.id, n.label, n.parent_id, depth + 1 FROM nodes n JOIN up ON n.id = up.parent_id WHERE depth < 50
+             ) SELECT id, label FROM up WHERE depth > 0 ORDER BY depth",
+        )?
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+    };
+    run().unwrap_or_default()
+}
+
+/// Labels from the top of the tree down to the node's parent.
+pub fn ancestors(conn: &Connection, id: &str) -> Vec<String> {
+    above(conn, id).into_iter().rev().map(|(_, label)| label).collect()
+}
+
+pub fn child_labels(conn: &Connection, id: &str) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare("SELECT label FROM nodes WHERE parent_id = ?1").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([id], |r| r.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<SqliteResult<_>>().map_err(|e| e.to_string())
 }
 
 pub fn get_edges(conn: &Connection) -> Result<Vec<MarketEdge>, String> {
@@ -314,14 +418,24 @@ pub fn get_edges(conn: &Connection) -> Result<Vec<MarketEdge>, String> {
     results
 }
 
+/// Put target under source. A node has one parent, so any earlier link to target is replaced.
 pub fn create_edge(conn: &Connection, source_id: &str, target_id: &str, color: &str) -> Result<MarketEdge, String> {
+    if source_id == target_id || above(conn, source_id).iter().any(|(id, _)| id == target_id) {
+        return Err("A niche can't be placed under itself or one of its own sub-niches.".into());
+    }
     let id = format!("edge_{}_{}", source_id, target_id);
 
-    conn.execute(
-        "INSERT INTO edges (id, source_id, target_id, color) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![&id, source_id, target_id, color],
-    )
-    .map_err(|e| e.to_string())?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM edges WHERE target_id = ?1", [target_id])
+        .and_then(|_| {
+            tx.execute(
+                "INSERT INTO edges (id, source_id, target_id, color) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![&id, source_id, target_id, color],
+            )
+        })
+        .and_then(|_| tx.execute("UPDATE nodes SET parent_id = ?1 WHERE id = ?2", [source_id, target_id]))
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
 
     Ok(MarketEdge {
         id,
@@ -332,16 +446,34 @@ pub fn create_edge(conn: &Connection, source_id: &str, target_id: &str, color: &
 }
 
 pub fn delete_edge(conn: &Connection, id: &str) -> Result<(), String> {
+    // The tree is read from parent_id, so the child has to be cut loose too.
+    conn.execute(
+        "UPDATE nodes SET parent_id = NULL
+         WHERE EXISTS (SELECT 1 FROM edges e WHERE e.id = ?1 AND e.target_id = nodes.id AND e.source_id = nodes.parent_id)",
+        [id],
+    )
+    .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM edges WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
+/// Every word must match the start of a word in the label or notes.
 pub fn search_nodes(conn: &Connection, query: &str) -> Result<Vec<MarketNode>, String> {
+    // Quoted, so characters like - and : are searched for instead of read as search syntax.
+    let query = query
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn
         .prepare(
             "SELECT nodes.* FROM nodes
-             JOIN nodes_fts ON nodes.id = nodes_fts.id
+             JOIN nodes_fts ON nodes.rowid = nodes_fts.rowid
              WHERE nodes_fts MATCH ?1
              ORDER BY rank",
         )
@@ -366,11 +498,6 @@ mod tests {
 
     fn seed_test_db(conn: &Connection) {
         crate::seed::seed_database(conn).unwrap();
-        // Also populate FTS for seed data
-        conn.execute_batch(
-            "INSERT INTO nodes_fts (id, label, markdown)
-             SELECT id, label, markdown FROM nodes;"
-        ).unwrap();
     }
 
     #[test]
@@ -605,12 +732,42 @@ mod tests {
         let conn = setup_db();
         seed_test_db(&conn);
 
-        let results = search_nodes(&conn, "xyznonexistent");
-        // FTS might error on no match or return empty — both acceptable
-        match results {
-            Ok(r) => assert_eq!(r.len(), 0),
-            Err(_) => {} // FTS5 can error on certain queries
+        // Characters that are search syntax must not raise an error.
+        for q in ["xyznonexistent", "", "  ", "&", "\"", "a-b:c (", "NOT"] {
+            assert_eq!(search_nodes(&conn, q).unwrap().len(), 0, "{q}");
         }
+        assert_eq!(search_nodes(&conn, "heal").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_search_follows_edits_and_deletes() {
+        let conn = setup_db();
+        seed_test_db(&conn);
+        update_node(&conn, "health", &UpdateNodeInput { markdown: Some("zebra".into()), ..Default::default() }).unwrap();
+        assert_eq!(search_nodes(&conn, "zebra").unwrap().len(), 1);
+        assert_eq!(search_nodes(&conn, "wellbeing").unwrap().len(), 0);
+        delete_node(&conn, "health").unwrap();
+        assert_eq!(search_nodes(&conn, "zebra").unwrap().len(), 0);
+        init_tables(&conn).unwrap(); // opening an existing database again is safe
+        assert_eq!(search_nodes(&conn, "Wealth").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_tree_moves_and_subtree_delete() {
+        let conn = setup_db();
+        seed_test_db(&conn);
+        create_edge(&conn, "health", "wealth", "#000").unwrap();
+        assert_eq!(ancestors(&conn, "wealth"), ["3 Core Markets", "Health"]);
+        assert_eq!(get_edges(&conn).unwrap().iter().filter(|e| e.target_id == "wealth").count(), 1);
+        assert!(create_edge(&conn, "wealth", "root", "#000").is_err());
+        assert!(create_edge(&conn, "wealth", "wealth", "#000").is_err());
+
+        delete_edge(&conn, "edge_root_relationships").unwrap();
+        assert_eq!(get_node(&conn, "relationships").unwrap().parent_id, None);
+
+        delete_node(&conn, "root").unwrap();
+        let left = get_all_nodes(&conn).unwrap();
+        assert_eq!(left.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["relationships"]);
     }
 
     #[test]
