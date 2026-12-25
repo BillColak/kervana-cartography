@@ -1,87 +1,49 @@
+<img src="assets/icon.svg" alt="" width="96">
+
 # Kervana Cartography
 
-A desktop application for market research and validation, built with Tauri v2 + Vite + React + TypeScript.
+A desktop app for finding a market niche that suits you, and planning the business around it.
 
-## Quick Start
+- **Explore:** draw your markets as a map, from broad to narrow. AI suggests sub-niches, pain points and a first validation.
+- **Evaluate:** run a niche through nine business frameworks (SWOT, VRIO, Porter, market size and more). You get a
+  founder-market fit score, based on your own skills, money and time. Every rating can be changed.
+- **Execute:** plan the business in the 24 steps of Disciplined Entrepreneurship. Each draft builds on the steps you accepted.
+
+Your map stays on your computer in a SQLite file. When you use an AI feature, the niche, related notes and your profile
+are sent to the AI provider you chose. Its numbers are estimates: it can't look things up.
+
+It is one native program written in Rust, without a browser inside.
+
+Works with Obsidian: import a `.canvas` with its notes, and export everything back as a new folder.
+
+## Run it
+
+You need [Rust](https://rustup.rs).
 
 ```bash
-# Install dependencies
-bun install
-
-# Run development server (frontend only)
-bun run dev
-
-# Run Tauri desktop app
-bun run tauri
-
-# Build for production
-bun run build
-bun run tauri:build
+cargo run --release
 ```
 
-## Tech Stack
+That also leaves the finished program in `target/release/`: a single file you can copy anywhere. It runs on Windows and Linux.
 
-- **Frontend**: React 18 + TypeScript + Vite
-- **Desktop**: Tauri v2
-- **UI**: Tailwind CSS 3 + shadcn/ui components
-- **State**: Zustand
-- **Canvas**: ReactFlow (for node graph visualization)
-- **Database**: SQLite (via Rust/rusqlite) with FTS5 for search
-- **Linting**: Biome + Ultracite preset
+For the AI features, copy `.env.example` to `.env` and fill in at least one key: Claude, Gemini or OpenAI. If a key is
+refused, the next provider is used.
 
-## Project Structure
+## Shortcuts
 
-```
-src/
-├── app/                     # App entry, providers, global styles
-├── features/
-│   ├── canvas/              # ReactFlow market tree canvas
-│   ├── editor/              # Note editor (stub textarea for now)
-│   ├── sidebar/             # Tree navigation sidebar
-│   ├── research/            # AI research panel (stub)
-│   └── settings/            # Settings dialog (stub)
-├── components/ui/           # shadcn/ui primitives
-├── actions/                 # Tauri IPC command wrappers
-├── lib/                     # Utilities (store, cn, tauri invoke)
-└── types/                   # Shared TypeScript types
+| Keys | Does |
+|---|---|
+| Ctrl+N | add a niche |
+| Ctrl+F | search |
+| Ctrl+E | open or close the note |
+| Ctrl+R | open or close research |
+| Ctrl+L | fit the map to the window |
+| Ctrl+\ | show or hide the sidebar |
+| Delete | delete the selected niche, after asking |
 
-src-tauri/
-├── src/
-│   ├── main.rs              # Tauri backend with SQLite + commands
-│   └── seed.rs              # Seed data (3 Core Markets)
-└── tauri.conf.json          # Tauri configuration
-```
+## Work on it
 
-## Features
-
-- **Market Tree Visualization**: ReactFlow canvas with custom nodes
-- **3 Core Markets**: Pre-populated with Health, Wealth, Relationships
-- **Hierarchical Navigation**: Sidebar tree view
-- **Node Editor**: Select nodes to edit markdown notes
-- **Search**: Full-text search (FTS5) across all nodes
-- **Persistent Storage**: SQLite database
-
-## Development
-
-See [CLAUDE.md](./CLAUDE.md) for detailed architecture and development guidelines.
-
-## Database Schema
-
-- **nodes**: Market nodes (id, label, level, color, markdown, tags, painPoints, audiences, marketSize, competition, validationScore, parentId, researchStatus, position, timestamps)
-- **edges**: Connections between nodes (id, sourceId, targetId, color)
-- **nodes_fts**: FTS5 virtual table for full-text search
-
-## Tauri Commands
-
-- `get_all_nodes()` - Get all nodes
-- `get_node(id)` - Get single node
-- `create_node(input)` - Create new node
-- `update_node(id, input)` - Update node
-- `delete_node(id)` - Delete node
-- `get_edges()` - Get all edges
-- `create_edge(sourceId, targetId, color)` - Create edge
-- `delete_edge(id)` - Delete edge
-- `search_nodes(query)` - Full-text search
+[AGENTS.md](AGENTS.md) has the commands and rules, and [the wiki](docs/wiki/Home.md) explains how it fits together.
 
 ## License
 

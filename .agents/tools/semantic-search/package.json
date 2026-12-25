@@ -1,0 +1,16 @@
+{
+  "name": "agent-semantic-search",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Local semantic search tool for AI coding agents",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "index": "node indexer.js",
+    "search": "node search.js"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@lancedb/lancedb": "^0.42.1"
+  }
+}
