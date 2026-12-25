@@ -7,9 +7,9 @@ permissions:
   contents: read
 jobs:
   interface:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # newer images are not supported by our Playwright yet
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run build
@@ -19,7 +19,7 @@ jobs:
   backend:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
