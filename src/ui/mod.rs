@@ -382,7 +382,14 @@ impl App {
         self.load_detail();
         // Text that isn't saved stays. Everything else comes from what was just read.
         if self.unread.is_none() && self.flush() {
+            let (id, typed, step) = (self.note.id.clone(), std::mem::take(&mut self.note.adding), self.step.step);
             self.load_selected();
+            // Unless it stands for another niche now, a half typed tag and the open step stay as well.
+            if self.note.id == id {
+                self.note.adding = typed;
+                self.load_step(Some(step));
+                self.read_or_write();
+            }
         }
     }
 
@@ -432,9 +439,15 @@ impl App {
         true
     }
 
-    /// Puts what is stored about the selected niche on screen.
+    /// Puts what is stored about the selected niche on screen. What was there before has to be saved.
     fn load_selected(&mut self) {
         self.load_detail();
+        if self.unread.is_some() {
+            // Texts of the niche before it must not end up in this one.
+            (self.detail, self.note) = Default::default();
+            (self.step, self.analysis) = Default::default();
+            return;
+        }
         self.load_note();
         self.load_step(None);
         self.read_or_write();
@@ -945,6 +958,8 @@ impl eframe::App for App {
                 .show(ui, |ui| self.side_panel(ui, side));
         }
         match self.mode {
+            // Picking a niche in the sidebar can have failed just now.
+            _ if self.unread.is_some() => {}
             Mode::Explore => {
                 egui::CentralPanel::no_frame().show(ui, |ui| self.map(ui));
             }

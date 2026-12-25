@@ -784,6 +784,63 @@ fn old_copies_never_overwrite_newer_work() {
     w.close();
 }
 
+/// What was on screen when reading failed belongs to the niche before, and what was half typed stays.
+#[test]
+fn a_failed_read_mixes_nothing_up() {
+    let mut w = Window::open("mixed", Theme::Dark);
+    let sql = |w: &Window, sql: &str| w.stored().execute_batch(sql).unwrap();
+
+    // An AI draft waits for the niche with a plan. The niche before it has none.
+    w.mode(Mode::Execute);
+    w.select("health");
+    w.write("Text of Your plan", "By hand");
+    w.pause();
+    w.click_with("Draft with AI");
+    w.wait_for_the_ai();
+    w.select("wealth");
+    assert_eq!(w.app().step.content, "");
+    sql(&w, "ALTER TABLE research_jobs RENAME TO hidden");
+    w.click("Health");
+    w.click("Try again");
+    assert!(w.app().unread.is_some());
+    sql(&w, "ALTER TABLE hidden RENAME TO research_jobs");
+    w.click("Try again");
+    assert_eq!(w.app().selected.as_deref(), Some("health"));
+    assert_eq!(w.app().step.content, "By hand");
+    assert_eq!(evaluate::steps(&w.stored(), "health").unwrap()[0].content, "By hand");
+    assert!(w.h.query_by_label("New draft").is_some());
+
+    // Half typed when the map can't be read.
+    w.mode(Mode::Explore);
+    w.write("New: Pain points", "Half typed");
+    sql(&w, "ALTER TABLE edges RENAME TO hidden");
+    w.h.state_mut().unread = Some("test".into());
+    w.h.run_ok();
+    w.click("Try again");
+    sql(&w, "ALTER TABLE hidden RENAME TO edges");
+    w.click("Try again");
+    assert_eq!(w.h.get_by_label("New: Pain points").value().unwrap_or_default(), "Half typed");
+
+    // The name from before an import doesn't come back. The import writes edges, so only reading fails here.
+    let canvas = w.folder.join("new.canvas");
+    let text =
+        r#"{"nodes":[{"id":"health","type":"text","text":"New name","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#;
+    std::fs::write(&canvas, text).unwrap();
+    let fail = "CREATE TRIGGER damage AFTER UPDATE OF label ON nodes BEGIN
+                    UPDATE nodes SET x = 'not a number' WHERE id = NEW.id; END";
+    sql(&w, fail);
+    let (ctx, folder) = (w.h.ctx.clone(), w.folder.clone());
+    let done = w.h.state_mut().import(canvas.to_str().unwrap(), folder.to_str().unwrap(), Replace::Everything, &ctx);
+    println!("{done:?}");
+    w.h.run_ok();
+    assert!(w.app().unread.is_some());
+    sql(&w, "DROP TRIGGER damage; UPDATE nodes SET x = 0");
+    w.click("Try again");
+    assert_eq!(db::get_node(&w.stored(), "health").unwrap().label, "New name");
+    assert_eq!(w.app().note.name, "New name");
+    w.close();
+}
+
 #[test]
 fn work_that_arrives_in_the_meantime_is_kept() {
     let mut w = Window::open("meantime", Theme::Dark);

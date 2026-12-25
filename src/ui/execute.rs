@@ -33,7 +33,7 @@ impl App {
     }
 
     fn open_step(&mut self, step: i64) {
-        if !self.flush() {
+        if !self.flush() || self.unread.is_some() {
             return;
         }
         self.load_step(Some(step));

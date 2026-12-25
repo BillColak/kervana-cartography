@@ -15,7 +15,7 @@ const COMPETITION: [(&str, &str); 3] = [("low", "Low"), ("medium", "Medium"), ("
 /// What is on screen for the selected niche. It is stored half a second after the last keystroke.
 #[derive(Default)]
 pub struct Draft {
-    id: String,
+    pub(super) id: String,
     pub name: String,
     /// The Obsidian properties, kept out of sight and put back on save.
     properties: String,
@@ -25,7 +25,7 @@ pub struct Draft {
     pub(super) due: Option<Instant>,
     failed: bool,
     /// New tag, pain point and audience.
-    adding: [String; 3],
+    pub(super) adding: [String; 3],
     score: f64,
 }
 
