@@ -3,7 +3,7 @@ title: Overview
 type: architecture
 status: verified
 updated: 2026-12-25
-sources: [src/main.rs, src/lib.rs, src/ui/mod.rs, src/db.rs]
+sources: [src/main.rs, src/lib.rs, src/ui/mod.rs, src/ui/frame.rs, src/db.rs]
 ---
 
 # Overview
@@ -30,7 +30,13 @@ click or key -> App method -> SQLite -> App fields -> next frame
 | `evaluate.rs`, `charts.rs` | table of niches, frameworks and their charts |
 | `execute.rs` | the 24 steps |
 | `dialogs.rs` | add, delete, profile, import, similar niches, keys |
+| `frame.rs` | what the title bar did: moving, resizing, minimize, maximize, close |
 | `theme.rs` | colours and fonts, light and dark |
+
+The window has no title bar from the system. The top bar moves it, a double click there maximizes it, and minimize, maximize
+and close are drawn in its corner. They stay usable while a dialog is open. The edges for resizing are ours too, because
+winit leaves them out without a title bar. The Windows 11 menu with window layouts doesn't open from our maximize button:
+winit has no way to ask for it.
 
 Text is saved half a second after typing stops, and before anything that would replace it on screen (`App::flush`). When
 `flush` returns false the text is not stored, and whatever wanted to replace it has to stop.

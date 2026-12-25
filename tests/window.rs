@@ -1,6 +1,8 @@
 //! Uses the whole window like a person would, without opening one and with a stand-in for the AI.
 //! Set SHOTS to a folder to also save pictures of each step.
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme, vec2};
+use eframe::egui::{
+    Event, Key, Modifiers, PointerButton, Pos2, ResizeDirection, Theme, ViewportCommand, ViewportId, vec2,
+};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use kervana::ui::{App, Job, Mode, Replace, Side};
@@ -154,6 +156,8 @@ impl Window<'_> {
     fn open(name: &str, theme: Theme) -> Self {
         stand_in();
         let folder = std::env::temp_dir().join(format!("kervana-{name}-{}", std::process::id()));
+        // A run that was stopped leaves its folder behind, and process ids come back.
+        _ = std::fs::remove_dir_all(&folder);
         let (conn, lock) = kervana::open(&folder.join("map.db"), None).unwrap();
         let mut h = Harness::builder()
             .with_size(SIZE)
@@ -908,5 +912,50 @@ fn real_vault() {
     w.shot("32-real-evaluate");
     w.h.state_mut().select(None);
     w.shot("33-real-table");
+    w.close();
+}
+
+/// What the window is told to do in the next few frames.
+fn commands(w: &mut Window) -> Vec<ViewportCommand> {
+    let mut all = vec![];
+    for _ in 0..4 {
+        w.h.step();
+        all.extend(w.h.output().viewport_output[&ViewportId::ROOT].commands.clone());
+    }
+    all
+}
+
+#[test]
+fn the_top_bar_is_the_title_bar() {
+    let mut w = Window::open("frame", Theme::Light);
+    let press = |w: &mut Window, pos: Pos2, pressed| {
+        w.h.event(Event::PointerMoved(pos));
+        w.h.step();
+        w.h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    };
+    // With a dialog open too, just like a title bar from the system.
+    for dialog in [false, true] {
+        if dialog {
+            w.click_with("Add niche");
+            w.shot("40-title-bar-with-dialog");
+        }
+        w.h.get_by_label("Minimize").click();
+        assert!(commands(&mut w).contains(&ViewportCommand::Minimized(true)));
+        w.h.get_by_label("Maximize").click();
+        assert!(commands(&mut w).contains(&ViewportCommand::Maximized(true)));
+        w.h.get_by_label("Close window").click();
+        assert!(commands(&mut w).contains(&ViewportCommand::Close));
+
+        // Between the buttons on the left and those on the right.
+        let empty = Pos2::new(780.0, 25.0);
+        press(&mut w, empty, true);
+        w.h.step();
+        w.h.event(Event::PointerMoved(empty + vec2(20.0, 5.0)));
+        assert!(commands(&mut w).contains(&ViewportCommand::StartDrag));
+        press(&mut w, empty, false);
+        w.h.run_ok();
+    }
+    press(&mut w, Pos2::new(SIZE.x - 2.0, SIZE.y - 2.0), true);
+    assert!(commands(&mut w).contains(&ViewportCommand::BeginResize(ResizeDirection::SouthEast)));
     w.close();
 }
