@@ -2,31 +2,30 @@
 title: Map and Notes
 type: component
 status: verified
-updated: 2026-12-24
-sources: [src/features/canvas/market-canvas.tsx, src/features/canvas/auto-layout.ts, src/features/editor/plate-editor.tsx, src/lib/notes.ts, src/lib/tree.ts]
+updated: 2026-12-25
+sources: [src/ui/map.rs, src/ui/note.rs, src/notes.rs, src/tree.rs]
 ---
 
 # Map and Notes
 
 > [!summary]
-> The map draws the stored tree. The note editor turns markdown into rich text and back, and must never change a note
-> that was only looked at.
+> The map draws the stored tree. A note is plain Markdown with the finished page next to it, so the app never rewrites
+> what you typed.
 
 ## Map
 
 - Left to right, because the tree is wide: with 74 niches a top-down map was too small to read.
+- Zoomed far out, only the names of the big markets are drawn, at a fixed size. A name that would cover another is left out.
+- Lines leave a card on the side that faces the other card.
 - Folding is stored on the niche (`collapsed`). Folded niches move along when their branch is dragged.
-- React Flow's measured sizes are kept between updates. Without them the cards blink on every edit.
 - Picking a niche outside the map (search, sidebar, a link) brings it into view. Clicking it on the map doesn't move anything.
+- Card heights are measured once per change (`App::measure`), because the tidy layout and the lines need them too.
 
 ## Notes
 
-- Notes stay markdown in the database, so they can go back to Obsidian.
-- `PlateEditor` loads text once. To load other text, give it a new `key`.
-- It saves half a second after typing stops, and when it closes.
-- The editor reports changes of its own while opening. They are compared with the opening text and ignored.
-- `tidyMarkdown` undoes habits of the markdown writer: backslashes in `[[wiki links]]`, callouts, tasks, footnotes and
-  `#tags`, and an invisible character for each empty line, which made empty steps count as written.
-- Before a note opens, it goes through the editor and back. If the result says something else (HTML, some footnotes and
-  reference links), the note opens as plain text instead. Otherwise the first keystroke would save the damaged version.
+- Notes stay Markdown in the database, so they can go back to Obsidian. Properties at the top (`---`) are kept apart and
+  put back unchanged.
+- `markdown_editor` shows text and page side by side from 620 wide, and one of the two below that.
+- egui has no bold font here: bold is a stronger colour, and normal text is a little lighter to make that visible.
 - A save that fails says so below the note, and stays there until the next save works.
+- The side panel draws in a frame of its own. Content that is too wide would otherwise push it off the screen.

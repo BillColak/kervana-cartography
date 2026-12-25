@@ -2,36 +2,39 @@
 title: Development
 type: workflow
 status: verified
-updated: 2026-12-24
-sources: [package.json, playwright.config.ts, e2e/tauri-mock.ts, src-tauri/src/main.rs, .github/workflows/check.yml]
+updated: 2026-12-25
+sources: [Cargo.toml, tests/window.rs, tests/live.rs, src/lib.rs, .github/workflows/check.yml]
 ---
 
 # Development
 
 > [!summary]
-> `bun run tauri` runs the app on your real map. Set `KERVANA_DB` to try things on a throwaway one.
+> `cargo run` runs the app on your real map. Set `KERVANA_DB` to try things on a throwaway one.
 
 ## Try things without touching real data
 
-PowerShell:
+PowerShell: `$env:KERVANA_DB = "$env:TEMP\kervana-test.db"; cargo run`
 
-```powershell
-$env:KERVANA_DB = "$env:TEMP\kervana-test.db"; bun run tauri
-```
-
-An agent can also drive the real window on Windows. Start the app with
-`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`, then connect with Playwright's
-`chromium.connectOverCDP("http://localhost:9222")`.
+Linux: `KERVANA_DB=/tmp/kervana-test.db cargo run`
 
 ## Tests
 
 | What | Where | Catches |
 |---|---|---|
-| Rust | `src-tauri/src/*.rs` | storage, scores, import, export, prompts |
-| Unit | `src/**/__tests__` | stores, tree, notes, layout |
-| Browser | `e2e/` | the whole interface against `tauri-mock.ts` |
+| Unit | `src/**/*.rs` | storage, scores, tree, notes, import, export, prompts |
+| Window | `tests/window.rs` | the whole app: clicks, drags and typing, with a stand-in AI server and no visible window |
+| Live | `tests/live.rs` | that the real AI still answers in the shape we expect. Only runs when asked for |
 
-The stand-in backend throws on a command it doesn't know, so a new Tauri command needs a line there. It does not prove that
-the Rust side works: check that in the app.
+- `SHOTS=<folder> cargo test --test window` saves a picture of every step. Tests don't notice that something looks wrong,
+  so look at them.
+- `real_vault` in `tests/window.rs` does the same with your own Obsidian map. Long names and long notes break layouts that
+  short test data doesn't. Keep those pictures out of this repo.
+- The window tests draw with the graphics card, so GitHub runs them without `SHOTS`.
 
-GitHub runs all three on every pull request (`.github/workflows/check.yml`).
+## Building for Linux from Windows
+
+Build inside WSL, with `CARGO_TARGET_DIR` on the Linux side. The window opens through WSLg.
+
+A clean release build took 48 s in WSL and 1 m 39 s on Windows, on the owner's PC in December 2026. Keeping the source on
+the Linux side made no difference. WSL builds the Linux program, though, not `kervana.exe`, so build the Windows app on
+Windows: after the first build, a change takes seconds.

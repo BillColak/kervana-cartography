@@ -1,4 +1,4 @@
-<img src="public/icon.svg" alt="" width="96">
+<img src="assets/icon.svg" alt="" width="96">
 
 # Kervana Cartography
 
@@ -12,21 +12,22 @@ A desktop app for finding a market niche that suits you, and planning the busine
 Your map stays on your computer in a SQLite file. When you use an AI feature, the niche, related notes and your profile
 are sent to the AI provider you chose. Its numbers are estimates: it can't look things up.
 
+It is one native program written in Rust, without a browser inside.
+
 Works with Obsidian: import a `.canvas` with its notes, and export everything back as a new folder.
 
 ## Run it
 
-You need [Bun](https://bun.sh) and the [Tauri requirements](https://tauri.app/start/prerequisites/) (Rust and, on Windows, WebView2).
+You need [Rust](https://rustup.rs).
 
 ```bash
-bun install
-bun run tauri
+cargo run --release
 ```
+
+That also leaves the finished program in `target/release/`: a single file you can copy anywhere. It runs on Windows and Linux.
 
 For the AI features, copy `.env.example` to `.env` and fill in at least one key: Claude, Gemini or OpenAI. If a key is
 refused, the next provider is used.
-
-To build an installer: `bun run tauri:build`.
 
 ## Shortcuts
 

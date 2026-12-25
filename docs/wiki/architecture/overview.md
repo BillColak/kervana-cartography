@@ -2,48 +2,57 @@
 title: Overview
 type: architecture
 status: verified
-updated: 2026-12-24
-sources: [src/app/App.tsx, src/lib/store.ts, src-tauri/src/main.rs, src-tauri/src/db.rs]
+updated: 2026-12-25
+sources: [src/main.rs, src/lib.rs, src/ui/mod.rs, src/db.rs]
 ---
 
 # Overview
 
 > [!summary]
-> A React interface in a Tauri window. Rust owns the database, the files and every AI call. The interface never sees
-> an API key.
+> One Rust program. `src/ui/` draws the window with egui, the other modules own the data, the files and the AI calls.
+> The window is drawn again whenever something happens, straight from `App`, so there is nothing to keep in step with it.
 
 ```
-component -> src/lib/node-actions.ts or a store -> src/actions/* -> Tauri command -> SQLite / AI
-                                                                        |
-component <- Zustand store <------------------ saved record ------------+
+click or key -> App method -> SQLite -> App fields -> next frame
+                   |
+                   +-> Job on a thread -> AI -> SQLite -> message back -> App::poll
 ```
 
-## Interface
-
-| Store | Holds |
-|---|---|
-| `lib/store.ts` | niches, edges, selection, mode, open panels |
-| `lib/research-store.ts` | research running and its results |
-| `lib/evaluate-store.ts` | evaluations, analyses running, founder profile |
-| `lib/error-store.ts` | messages shown at the bottom right |
-
-Work in progress lives in the stores, so it survives switching between modes.
-
-## Backend
+## Window (`src/ui/`)
 
 | File | Job |
 |---|---|
-| `main.rs` | start-up, where the database lives, simple commands |
+| `mod.rs` | `App`: what is on screen, saving, jobs, toolbar, search, messages |
+| `map.rs` | the map: drawing, dragging, linking, right-click menu |
+| `sidebar.rs` | the tree and the totals |
+| `note.rs` | the note panel, and the Markdown editor that the plan uses too |
+| `research.rs` | AI research on one niche |
+| `evaluate.rs`, `charts.rs` | table of niches, frameworks and their charts |
+| `execute.rs` | the 24 steps |
+| `dialogs.rs` | add, delete, profile, import, similar niches, keys |
+| `theme.rs` | colours and fonts, light and dark |
+
+Text is saved half a second after typing stops, and before anything that would replace it on screen (`App::flush`).
+
+## The rest
+
+| File | Job |
+|---|---|
+| `main.rs`, `lib.rs` | start-up, keys, where the database lives |
 | `db.rs` | tables, niches, edges, search |
+| `tree.rs` | questions about the tree: path, folding, tidy layout, totals |
+| `notes.rs` | Markdown: links, properties, preview, export as one file |
 | `evaluate.rs` | frameworks, scores, founder profile, 24 steps |
 | `import.rs`, `export.rs` | Obsidian |
 | `ai/` | providers, prompts, research, embeddings |
 
 ## Data
 
-SQLite in the app data folder (`com.kervana.cartography`), or wherever `KERVANA_DB` points. The path is printed at
-start-up. An older version kept `kervana.db` in the folder it was started from. It is copied over once, but only if the new
-version is first started from that same folder. Otherwise copy the file by hand before the first start.
+SQLite in `com.kervana.cartography` in the data folder of the system (`%APPDATA%`, `~/.local/share`), or wherever
+`KERVANA_DB` points. A lock file next to it keeps a second window from showing an outdated map.
+
+The first versions kept `kervana.db` in the project folder. On the first start it is copied, if the app is started in that
+folder or one inside it. Otherwise copy the file by hand before the first start.
 
 - A niche has one parent. The tree is kept in `nodes.parent_id`, and `edges` mirrors it for drawing. `create_edge` moves
   the niche and refuses loops. Deleting a niche deletes everything below it.

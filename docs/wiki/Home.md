@@ -2,7 +2,7 @@
 title: Kervana Wiki
 type: index
 status: verified
-updated: 2026-12-24
+updated: 2026-12-25
 sources: [AGENTS.md]
 ---
 
@@ -13,7 +13,7 @@ sources: [AGENTS.md]
 
 ## Start here
 
-- [Overview](architecture/overview.md): the two halves of the app and how data flows
+- [Overview](architecture/overview.md): the parts of the app and how data flows
 - [Development](workflows/development.md): run it, test it, try it without touching real data
 - [Agent pipeline](workflows/agent-pipeline.md): issues, branches, reviews by another model
 
@@ -32,6 +32,7 @@ sources: [AGENTS.md]
 
 - [One job](decisions/one-job.md): what belongs in this app and what does not
 - [Estimates, not facts](decisions/estimates-not-facts.md)
+- [All Rust](decisions/all-rust.md): why there is no web interface any more, and what that cost
 
 ## Open work
 

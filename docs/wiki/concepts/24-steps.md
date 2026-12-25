@@ -2,8 +2,8 @@
 title: 24 Steps
 type: concept
 status: verified
-updated: 2026-12-24
-sources: [src-tauri/src/evaluate.rs, src/data/steps.json, src/features/execute/execute-page.tsx, src/features/execute/changed-since.ts]
+updated: 2026-12-25
+sources: [src/evaluate.rs, data/steps.json, src/ui/execute.rs, src/tree.rs]
 ---
 
 # 24 Steps

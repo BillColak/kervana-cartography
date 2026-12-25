@@ -1,0 +1,428 @@
+//! Uses the whole window like a person would, without opening one and with a stand-in for the AI.
+//! Set SHOTS to a folder to also save pictures of each step.
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use kervana::ui::{App, Job, Mode, Side};
+use kervana::{db, evaluate};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Once;
+use std::time::{Duration, Instant};
+
+const SIZE: eframe::egui::Vec2 = vec2(1400.0, 900.0);
+
+/// What the stand-in answers, recognised by the question. Long texts, because real ones are.
+fn answer(asked: &str) -> Value {
+    let reason = "Large chains already sell this cheaply, and a newcomer without a known name has to win every \
+                  single customer through referrals or paid ads.";
+    let rated = |names: &[&str]| -> Vec<Value> {
+        let score = |i: usize| [7, 5, 8, 4, 2, 6][i % 6];
+        names.iter().enumerate().map(|(i, n)| json!({"name": n, "score": score(i), "reason": reason})).collect()
+    };
+    let points = |a: f64, b: f64| {
+        json!([
+            {"point": "Knows the daily work inside a pharmacy, including how refills are handled", "impact": a},
+            {"point": "Can build the first version without hiring anyone", "impact": b},
+            {"point": "Little money for advertising in the first year", "impact": 5},
+        ])
+    };
+    let summary = "The need is real and paid for today, but the market is crowded. It only works for someone who can \
+                   reach these customers without paying for ads.";
+    let mut out = match asked {
+        a if a.contains("suggest 3-5 sub-niches") => json!({"suggestions": [
+            {"label": "Balance training after a hip replacement", "description": "Short home sessions for the months after surgery.",
+             "pain_points": ["Afraid of falling again"], "audiences": ["People over 65", "Their children"],
+             "competition_level": "low", "keywords": ["hip", "balance"]},
+            {"label": "Strength at home without equipment", "description": "Ten minutes a day, no gear.",
+             "pain_points": [], "audiences": [], "competition_level": "high", "keywords": []},
+        ]}),
+        a if a.contains("\"pain_points\"") => json!({"pain_points": [
+            {"frustration": "Programmes assume you can get down on the floor", "user_quote": "I can't get back up again",
+             "why_solutions_fail": "They were made for younger people", "severity": 8},
+        ]}),
+        a if a.contains("\"validation\"") => json!({"validation": {"market_depth": 0.7, "competition_intensity": 0.6,
+            "pain_severity": 0.8, "monetization_potential": 0.5, "final_score": 62, "summary": summary}}),
+        a if a.contains("\"strengths\"") => json!({"strengths": points(8.0, 6.0), "weaknesses": points(4.0, 7.0),
+            "opportunities": points(7.0, 7.0), "threats": points(6.0, 5.0)}),
+        a if a.contains("\"resources\"") => json!({"resources": [
+            {"name": "Pharmacy experience", "valuable": true, "rare": true, "inimitable": false, "organized": true, "note": reason},
+            {"name": "Programming", "valuable": true, "rare": false, "inimitable": false, "organized": true, "note": "Common."},
+        ]}),
+        a if a.contains("\"forces\"") => json!({"forces":
+            rated(&["Rivalry", "New entrants", "Substitutes", "Buyer power", "Supplier power"])}),
+        a if a.contains("\"barriers\"") => json!({"barriers":
+            rated(&["Capital needed", "Regulation", "Brand loyalty", "Switching costs", "Distribution", "Economies of scale"])}),
+        a if a.contains("\"tam\"") => json!({"tam": 4.2e9, "sam": 1.8e8, "som": 1.2e6, "method": reason,
+            "assumptions": ["One in five people over 60 exercises at home", "They pay $15 a month"]}),
+        a if a.contains("\"jobs\"") => json!({"jobs": [
+            {"job": "When I come home after surgery, I want to know which movements are safe, so I can get strong without fear",
+             "kind": "emotional", "importance": 9, "satisfaction": 3},
+            {"job": "When my mother lives alone, I want to see that she trains", "kind": "social", "importance": 6, "satisfaction": 7},
+        ]}),
+        a if a.contains("\"factors\"") => {
+            json!({"factors": ([("Price", 7, 4, "reduce"), ("Safety", 3, 9, "raise"), ("Variety", 8, 3, "reduce"), ("Live coaching", 2, 6, "create"),
+             ("Equipment", 6, 0, "eliminate"), ("Family updates", 0, 8, "create"), ("Doctor referrals", 1, 7, "create")]
+            .map(|(name, industry, you, action)| json!({"name": name, "industry": industry, "you": you, "action": action, "why": reason})))})
+        }
+        a if a.contains("marketGrowthPct") => json!({"marketGrowthPct": 12, "relativeShare": 0.05, "reason": reason}),
+        _ => {
+            json!({"problem": "Falls after surgery", "customerSegments": "People over 65 at home", "uniqueValueProposition": "Safe from day one",
+            "solution": reason, "channels": "Physiotherapists", "revenueStreams": "$15 a month", "costStructure": "Video, support",
+            "keyMetrics": "Sessions a week", "unfairAdvantage": ""})
+        }
+    };
+    out["summary"] = json!(summary);
+    out
+}
+
+fn serve(listener: TcpListener) {
+    for stream in listener.incoming() {
+        std::thread::spawn(move || {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut length) = (String::new(), 0);
+            let mut path = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if path.is_empty() {
+                    path = line.clone();
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let asked: Value = serde_json::from_slice(&body).unwrap();
+            let reply = if path.contains("embeddings") {
+                let text = asked["input"].as_str().unwrap();
+                json!({"data": [{"embedding": [text.len() as f64, 100.0, 1.0]}]})
+            } else {
+                let system = asked["messages"][0]["content"].as_str().unwrap();
+                let text = match asked["response_format"] {
+                    Value::Null => {
+                        "## Who buys first\n\n- **People over 65** who just had surgery\n- Their children\n\n\
+                                    | Segment | Size |\n|---|---|\n| Hip | 400,000 |\n| Knee | 700,000 |"
+                            .to_string()
+                    }
+                    _ => answer(system).to_string(),
+                };
+                json!({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+            }
+            .to_string();
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+            write!(stream, "{head}\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+        });
+    }
+}
+
+/// Points the app at the stand-in, so no test can reach a real provider.
+fn stand_in() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || serve(listener));
+        // Safe here: every test calls this before it does anything else.
+        unsafe {
+            for name in ["ANTHROPIC_API_KEY", "GEMINI_API_KEY"] {
+                std::env::remove_var(name);
+            }
+            std::env::set_var("OPENAI_API_KEY", "test");
+            std::env::set_var("OPENAI_API_BASE", address);
+        }
+    });
+}
+
+struct Window<'a> {
+    h: Harness<'a, App>,
+    folder: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Window<'_> {
+    fn open(name: &str, theme: Theme) -> Self {
+        stand_in();
+        let folder = std::env::temp_dir().join(format!("kervana-{name}-{}", std::process::id()));
+        let (conn, lock) = kervana::open(&folder.join("map.db"), None).unwrap();
+        let mut h = Harness::builder()
+            .with_size(SIZE)
+            .with_max_steps(60)
+            .with_theme(theme)
+            .build_eframe(|cc| App::new(&cc.egui_ctx, conn, None).unwrap());
+        h.run_ok();
+        Self { h, folder, _lock: lock }
+    }
+    fn close(self) {
+        let Self { h, folder, _lock } = self;
+        drop((h, _lock));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    fn stored(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.folder.join("map.db")).unwrap()
+    }
+    fn shot(&mut self, name: &str) {
+        self.h.run_ok();
+        if let Some(folder) = std::env::var_os("SHOTS") {
+            self.h.render().unwrap().save(Path::new(&folder).join(format!("{name}.png"))).unwrap();
+        }
+    }
+    fn app(&self) -> &App {
+        self.h.state()
+    }
+    fn click(&mut self, label: &str) {
+        self.h.get_by_label(label).click();
+        self.h.run_ok();
+    }
+    fn click_with(&mut self, label: &str) {
+        self.h.get_by_label_contains(label).click();
+        self.h.run_ok();
+    }
+    fn write(&mut self, label: &str, text: &str) {
+        // A heading above it can have the same text.
+        self.h.get_all_by_label(label).last().expect(label).focus();
+        self.h.run_ok();
+        self.h.get_all_by_label(label).last().unwrap().type_text(text);
+        self.h.run_ok();
+    }
+    fn step(&mut self, step: usize) {
+        let title = &evaluate::STEPS[step - 1].title;
+        self.click_with(&format!("{step}. {title}, "));
+    }
+    /// Long enough for text to be saved.
+    fn pause(&mut self) {
+        std::thread::sleep(Duration::from_millis(600));
+        self.h.run_ok();
+    }
+    fn wait_for_the_ai(&mut self) {
+        let start = Instant::now();
+        while !self.app().running.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(30), "still running: {:?}", self.app().running);
+            std::thread::sleep(Duration::from_millis(20));
+            self.h.run_ok();
+        }
+        self.h.run_ok();
+    }
+    fn select(&mut self, id: &str) {
+        self.h.state_mut().select(Some(id));
+        self.h.run_ok();
+    }
+    fn mode(&mut self, mode: Mode) {
+        self.h.state_mut().set_mode(mode);
+        self.h.run_ok();
+    }
+    /// Where on the screen a card is.
+    fn at(&self, id: &str) -> Pos2 {
+        let node = self.app().node(id).unwrap();
+        self.app().view.screen(Pos2::new(node.x as f32 + 30.0, node.y as f32 + 20.0))
+    }
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.h.event(Event::PointerMoved(from));
+        self.h.run_ok();
+        self.h.event(button(from, true));
+        self.h.run_ok();
+        for step in 1..=5 {
+            self.h.event(Event::PointerMoved(from + (to - from) * (step as f32 / 5.0)));
+            self.h.run_ok();
+        }
+        self.h.event(button(to, false));
+        self.h.run_ok();
+    }
+}
+
+#[test]
+fn map_notes_and_research() {
+    let mut w = Window::open("map", Theme::Dark);
+    w.shot("1-first-start");
+    assert_eq!(w.app().nodes.len(), 4);
+
+    // Clicking a card selects it, dragging moves it.
+    let (from, before) = (w.at("health"), w.app().node("health").unwrap().x);
+    w.drag(from, from + vec2(-60.0, 90.0));
+    assert!(w.app().node("health").unwrap().x < before);
+    assert_eq!(w.app().selected.as_deref(), Some("health"));
+
+    // Add one under it.
+    w.click_with("Add niche");
+    w.shot("2-add");
+    w.write("Name of the niche", "Home fitness for people over 60 who had surgery");
+    w.click("Add");
+    let id = w.app().selected.clone().unwrap();
+    assert_eq!(w.app().node(&id).unwrap().parent_id.as_deref(), Some("health"));
+    assert_eq!(w.app().edges.iter().filter(|e| e.target_id == id).count(), 1);
+
+    // Write a note. It is stored after a pause.
+    w.write("Text of Note", "# Idea\n\nTrain **safely** at home, see [[Wealth]] and [[Physiotherapists]].");
+    w.pause();
+    let markdown = db::get_node(&w.stored(), &id).unwrap().markdown;
+    assert!(markdown.contains("**safely**"), "{markdown}");
+    w.click("Read");
+    w.shot("3-note");
+
+    // Research, and adding what it found.
+    w.h.state_mut().side = Some(Side::Research);
+    w.h.run_ok();
+    w.click_with("Suggest sub-niches");
+    w.wait_for_the_ai();
+    w.shot("4-suggestions");
+    w.click("Add Balance training after a hip replacement");
+    let under = w.app().nodes.iter().filter(|n| n.parent_id.as_ref() == Some(&id)).count();
+    assert_eq!(under, 1);
+    let ctx = w.h.ctx.clone();
+    for kind in ["PAIN_POINTS", "VALIDATE"] {
+        w.h.state_mut().start(&ctx, Job::Research(id.clone(), kind));
+        w.wait_for_the_ai();
+    }
+    assert_eq!(w.app().node(&id).unwrap().validation_score, Some(62.0));
+    w.click("Validation");
+    w.shot("5-validation");
+
+    // Similar niches.
+    w.h.state_mut().start(&ctx, Job::Index);
+    w.wait_for_the_ai();
+    w.h.state_mut().start(&ctx, Job::Similar(id.clone()));
+    w.wait_for_the_ai();
+    w.shot("6-similar");
+    w.click("Close");
+
+    // Totals, and the dialogs behind the menu.
+    w.click("Totals");
+    w.shot("8-totals");
+    for (item, name) in [("Import from Obsidian", "9-import"), ("AI keys", "9-keys")] {
+        w.click("Import and export");
+        w.click_with(item);
+        w.shot(name);
+        w.h.key_press(Key::Escape);
+        w.h.run_ok();
+    }
+
+    // Search finds it by name.
+    w.write("Search", "surgery");
+    w.shot("8-search");
+    w.h.key_press(Key::Enter);
+    w.h.run_ok();
+    assert_eq!(w.app().selected.as_ref(), Some(&id));
+
+    // Delete it with what is under it.
+    w.select(&id);
+    w.h.key_press(Key::Delete);
+    w.h.run_ok();
+    w.shot("7-delete");
+    w.click("Delete");
+    assert_eq!(w.app().nodes.len(), 4);
+    assert_eq!(db::get_all_nodes(&w.stored()).unwrap().len(), 4);
+    w.close();
+}
+
+#[test]
+fn judge_and_plan() {
+    let mut w = Window::open("judge", Theme::Light);
+    w.click_with("  Evaluate");
+    w.shot("10-table");
+    w.click("Fill in your profile");
+    w.write("What can you build or do?", "Rust\nSelling to pharmacies");
+    w.shot("11-profile");
+    w.click("Save");
+    let profile = evaluate::founder(&w.stored()).unwrap().unwrap();
+    assert_eq!(profile["technicalSkills"], json!(["Rust", "Selling to pharmacies"]));
+
+    w.h.get_all_by_label("Health").last().unwrap().click();
+    w.h.run_ok();
+    w.shot("12-nothing-run");
+    w.click_with("Run all");
+    w.wait_for_the_ai();
+    assert_eq!(w.app().detail.evaluation.results.len(), 9);
+    let fit = w.app().node("health").unwrap().fit_score;
+    assert!(fit.is_some());
+    for (i, f) in evaluate::FRAMEWORKS.iter().enumerate() {
+        w.h.get_all_by_label_contains(&f.name).next().unwrap().click();
+        w.h.run_ok();
+        w.shot(&format!("13-{i}-{}", f.id));
+    }
+
+    // Change a rating by dragging it. The score follows, and running again asks first.
+    w.click_with("SWOT");
+    let label = "Impact of Can build the first version without hiring anyone";
+    let at = w.h.get_all_by_label(label).next().unwrap().rect().center();
+    w.drag(at, at + vec2(80.0, 0.0));
+    let swot = |w: &Window| w.app().detail.evaluation.results.iter().find(|r| r.framework == "swot").unwrap().clone();
+    assert_eq!(swot(&w).model, "edited");
+    assert_ne!(w.app().node("health").unwrap().fit_score, fit);
+    w.click("Run again");
+    w.shot("14-run-again");
+    w.click("Cancel");
+    assert_eq!(swot(&w).model, "edited");
+
+    // Draft a step, accept it, change it later and see what builds on it flagged.
+    w.mode(Mode::Execute);
+    w.shot("15-step");
+    w.click_with("Draft with AI");
+    w.wait_for_the_ai();
+    assert!(w.app().step.content.contains("People over 65"));
+    w.shot("16-draft");
+    w.click("Accept and continue");
+    assert_eq!(w.app().step.step, 2);
+    w.write("Text of Your plan", "People who just had a hip replacement.");
+    w.pause();
+    w.click("Accept and continue");
+    // A second draft is offered, not forced on what is there.
+    w.step(1);
+    let before = w.app().step.content.clone();
+    w.click_with("Draft with AI");
+    w.wait_for_the_ai();
+    assert_eq!(w.app().step.content, before);
+    w.shot("17-second-draft");
+    w.click("Add below mine");
+    assert_eq!(w.app().step.content.matches("People over 65").count(), 2);
+    w.step(2);
+    w.shot("18-flagged");
+    assert!(w.h.query_by_label_contains("Accept again").is_some());
+
+    w.mode(Mode::Evaluate);
+    w.h.state_mut().select(None);
+    w.shot("19-table");
+    w.close();
+}
+
+#[test]
+fn a_failure_is_shown() {
+    let mut w = Window::open("failure", Theme::Dark);
+    let ctx = w.h.ctx.clone();
+    w.h.state_mut().start(&ctx, Job::Similar("gone".into()));
+    w.wait_for_the_ai();
+    assert!(w.h.query_by_label_contains("Similar niches:").is_some());
+    w.shot("20-error");
+    w.close();
+}
+
+/// `KERVANA_CANVAS=<file> KERVANA_VAULT=<folder> SHOTS=<folder> cargo test --test window real -- --ignored`
+/// shows a real map. The vault is only read.
+#[test]
+#[ignore = "needs a vault"]
+fn real_vault() {
+    let mut w = Window::open("real", Theme::Dark);
+    let env = |name: &str| std::env::var(name).unwrap();
+    let ctx = w.h.ctx.clone();
+    let done = w.h.state_mut().import(&env("KERVANA_CANVAS"), &env("KERVANA_VAULT"), true, &ctx).unwrap();
+    println!("{done}");
+    w.h.run_ok();
+    w.shot("30-real-map");
+    let mut nodes = w.app().nodes.clone();
+    nodes.sort_by_key(|n| std::cmp::Reverse(n.markdown.len()));
+    w.select(&nodes[0].id);
+    w.shot("31-real-note");
+    w.mode(Mode::Evaluate);
+    w.shot("32-real-evaluate");
+    w.h.state_mut().select(None);
+    w.shot("33-real-table");
+    w.close();
+}

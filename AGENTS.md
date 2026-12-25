@@ -2,7 +2,7 @@
 
 Kervana Cartography is a desktop app for finding a market niche that suits you. It has three modes: **Explore**
 (a map of markets and niches), **Evaluate** (nine business frameworks and a founder-market fit score) and **Execute**
-(a plan in 24 steps). Tauri v2 (Rust, SQLite) with React, TypeScript and Vite.
+(a plan in 24 steps). One Rust program with egui and SQLite, for Windows and Linux. No web view, no JavaScript.
 
 It is a market cartography tool. Leave out features that don't help with mapping, judging or planning a market.
 
@@ -17,34 +17,29 @@ It is a market cartography tool. Leave out features that don't help with mapping
 
 ## Commands
 
-Use **bun**, not npm or yarn.
-
 ```bash
-bun install
-bun run tauri           # the whole app
-bun dev                 # interface only, port 1420; every backend call fails without Tauri
-bun run test:run        # interface unit tests
-bun run test:e2e        # interface in a browser with a stand-in backend (first: bunx playwright install chromium)
-cargo test --manifest-path src-tauri/Cargo.toml
-bun run build           # typecheck and bundle
+cargo run                      # the app, on your real map
+cargo test                     # everything, the whole window included
+cargo build --release          # target/release/kervana
+cargo test --test live -- --ignored --nocapture   # asks the real AI, costs a few cents
 ```
 
 ## Before you finish
 
 ```bash
-bunx tsc --noEmit && bun run test:run && bun run test:e2e
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-For changes on screen, also use the real app with a throwaway database:
-see `docs/wiki/workflows/development.md`.
+For changes on screen, save pictures with `SHOTS=<folder> cargo test --test window` and look at them, in light and dark.
+Then use the real app with a throwaway database: see `docs/wiki/workflows/development.md`.
 
 ## Conventions
 
-- `@/` means `src/`. Biome formats: double quotes, semicolons, 2 spaces, 100 columns.
-- Features live in `src/features/<name>/`. Don't edit `src/components/ui/` (shadcn).
-- The interface talks to Rust only through `src/actions/`.
-- Things a user can do to a niche from several places go in `src/lib/node-actions.ts`: save first, then update the screen.
-- Every failure reaches the user through `useErrorStore`. No silent `catch`.
-- Frameworks and steps are defined once, in `src/data/*.json`, and read by both sides.
+- `src/ui/` draws and handles input. Everything else works without a window and has its tests in the same file.
+- A change goes to the database first and then on screen. `App::change` and `App::add` in `src/ui/mod.rs` do both.
+- Every failure reaches the user through `App::check`. Don't drop a `Result`.
+- Anything slow, such as the AI, is a `Job` on its own thread. The window never waits.
+- Frameworks and steps are defined once, in `data/*.json`.
 - AI text is always shown as an estimate, and never overwrites something the user wrote without asking.
+- Colours come from `src/ui/theme.rs`. A button with only an icon needs a name (`icon_button`).
+- `eframe`, `egui_extras`, `egui_commonmark`, `egui-phosphor` and `egui_kittest` are upgraded together.

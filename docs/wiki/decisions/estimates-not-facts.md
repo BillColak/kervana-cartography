@@ -2,8 +2,8 @@
 title: Estimates, Not Facts
 type: decision
 status: verified
-updated: 2026-12-24
-sources: [src-tauri/src/evaluate.rs, src/features/evaluate/evaluate-page.tsx, src/features/research/research-panel.tsx]
+updated: 2026-12-25
+sources: [src/evaluate.rs, src/ui/evaluate.rs, src/ui/research.rs]
 ---
 
 # Estimates, Not Facts

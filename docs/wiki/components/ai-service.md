@@ -2,8 +2,8 @@
 title: AI Service
 type: component
 status: verified
-updated: 2026-12-24
-sources: [src-tauri/src/ai/service.rs, src-tauri/src/ai/research.rs, src-tauri/src/ai/embeddings.rs, .env.example]
+updated: 2026-12-25
+sources: [src/ai/service.rs, src/ai/research.rs, src/ai/embeddings.rs, .env.example]
 ---
 
 # AI Service
@@ -12,7 +12,8 @@ sources: [src-tauri/src/ai/service.rs, src-tauri/src/ai/research.rs, src-tauri/s
 > One function, `service::chat`, used by research, frameworks and steps. It tries Claude, then Gemini, then OpenAI, and
 > skips a provider whose key was refused until the next start.
 
-- Keys come from the environment, `.env` in the working folder, or `.env` in the app data folder.
+- Keys come from the environment, `.env` in the working folder, or `.env` in the app data folder
+  ("AI keys" in the ⋮ menu opens it).
   Names: `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`. `*_MODEL` overrides a model and `OPENAI_API_BASE` the address.
 - Only a refused key moves on to the next provider. Other errors go to the user, so a hiccup doesn't quietly change models.
 - Answers aren't cached: whoever runs something again wants a new answer.

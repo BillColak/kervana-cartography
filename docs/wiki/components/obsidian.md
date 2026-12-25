@@ -2,8 +2,8 @@
 title: Obsidian Import and Export
 type: component
 status: verified
-updated: 2026-12-24
-sources: [src-tauri/src/import.rs, src-tauri/src/export.rs, src/features/import/import-dialog.tsx]
+updated: 2026-12-25
+sources: [src/import.rs, src/export.rs, src/ui/dialogs.rs]
 ---
 
 # Obsidian Import and Export

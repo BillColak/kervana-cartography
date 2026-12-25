@@ -2,8 +2,8 @@
 title: Fit Score
 type: concept
 status: verified
-updated: 2026-12-24
-sources: [src-tauri/src/evaluate.rs, src/data/frameworks.json, src/lib/score.ts]
+updated: 2026-12-25
+sources: [src/evaluate.rs, data/frameworks.json, src/tree.rs]
 ---
 
 # Fit Score
