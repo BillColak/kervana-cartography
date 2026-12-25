@@ -813,6 +813,13 @@ fn a_failed_read_mixes_nothing_up() {
     // Half typed when the map can't be read.
     w.mode(Mode::Explore);
     w.write("New: Pain points", "Half typed");
+    if let Some(write) = w.h.query_by_label("Write") {
+        write.click();
+        w.h.run_ok();
+    }
+    // Saving the note while trying again breaks the next read.
+    sql(&w, "CREATE TRIGGER again AFTER UPDATE OF markdown ON nodes BEGIN UPDATE step_results SET step = 'x'; END");
+    w.write("Text of Note", "Pending");
     sql(&w, "ALTER TABLE edges RENAME TO hidden");
     w.h.state_mut().unread = Some("test".into());
     w.h.run_ok();
@@ -820,6 +827,8 @@ fn a_failed_read_mixes_nothing_up() {
     sql(&w, "ALTER TABLE hidden RENAME TO edges");
     w.click("Try again");
     assert_eq!(w.h.get_by_label("New: Pain points").value().unwrap_or_default(), "Half typed");
+    assert!(db::get_node(&w.stored(), "health").unwrap().markdown.contains("Pending"));
+    sql(&w, "DROP TRIGGER again; UPDATE step_results SET step = 1");
 
     // The name from before an import doesn't come back. The import writes edges, so only reading fails here.
     let canvas = w.folder.join("new.canvas");

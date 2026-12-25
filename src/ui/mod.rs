@@ -381,11 +381,12 @@ impl App {
         self.reload();
         self.load_detail();
         // Text that isn't saved stays. Everything else comes from what was just read.
-        if self.unread.is_none() && self.flush() {
+        // Saving reads as well, and can fail at that.
+        if self.unread.is_none() && self.flush() && self.unread.is_none() {
             let (id, typed, step) = (self.note.id.clone(), std::mem::take(&mut self.note.adding), self.step.step);
-            self.load_selected();
+            self.show_selected();
             // Unless it stands for another niche now, a half typed tag and the open step stay as well.
-            if self.note.id == id {
+            if self.note.id == id && step > 0 {
                 self.note.adding = typed;
                 self.load_step(Some(step));
                 self.read_or_write();
@@ -448,6 +449,10 @@ impl App {
             (self.step, self.analysis) = Default::default();
             return;
         }
+        self.show_selected();
+    }
+
+    fn show_selected(&mut self) {
         self.load_note();
         self.load_step(None);
         self.read_or_write();
