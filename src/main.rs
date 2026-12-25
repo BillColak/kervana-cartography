@@ -28,6 +28,7 @@ fn start() -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id("kervana")
+            .with_decorations(false)
             .with_inner_size([1400.0, 900.0])
             .with_min_inner_size([1000.0, 600.0])
             .with_icon(icon.unwrap_or_default()),

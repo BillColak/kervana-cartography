@@ -5,6 +5,7 @@ mod dialogs;
 pub use dialogs::Replace;
 mod evaluate;
 mod execute;
+mod frame;
 mod map;
 mod note;
 mod research;
@@ -706,6 +707,7 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
+        frame::move_by(ui);
         ui.horizontal_centered(|ui| {
             if icon_button(ui, self.sidebar, ph::SIDEBAR_SIMPLE, "Show or hide the sidebar (Ctrl+\\)") {
                 self.sidebar = !self.sidebar;
@@ -722,7 +724,13 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.button(format!("{}  Add niche", ph::PLUS)).on_hover_text("Ctrl+N").clicked() {
+            // In a small window the search field needs the room more.
+            let add = if ui.ctx().content_rect().width() < 1120.0 {
+                icon_button(ui, false, ph::PLUS, "Add niche (Ctrl+N)")
+            } else {
+                ui.button(format!("{}  Add niche", ph::PLUS)).on_hover_text("Ctrl+N").clicked()
+            };
+            if add {
                 self.ask_add(self.selected.clone(), None);
             }
             if self.mode == Mode::Explore {
@@ -734,6 +742,7 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(frame::BUTTONS);
                 let (mark, next) = match ui.visuals().dark_mode {
                     true => (ph::SUN, Theme::Light),
                     false => (ph::MOON, Theme::Dark),
@@ -936,10 +945,11 @@ impl eframe::App for App {
                 self.dialogs(&ctx);
             }
             self.show_toasts(&ctx);
+            frame::show(&ctx, true);
             return;
         }
         Panel::top("toolbar")
-            .exact_size(50.0)
+            .exact_size(frame::BAR)
             .frame(bar.inner_margin(Margin::symmetric(12, 0)))
             .show(ui, |ui| self.toolbar(ui));
         Panel::bottom("status")
@@ -977,6 +987,7 @@ impl eframe::App for App {
         self.keep_open_when_unsaved(&ctx);
         self.dialogs(&ctx);
         self.show_toasts(&ctx);
+        frame::show(&ctx, self.dialog != Dialog::None);
         self.save_when_due(&ctx);
         if self.unread.is_some() {
             ctx.request_repaint();
