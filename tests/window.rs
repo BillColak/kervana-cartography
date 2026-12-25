@@ -3,7 +3,7 @@
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use kervana::ui::{App, Job, Mode, Side};
+use kervana::ui::{App, Job, Mode, Replace, Side};
 use kervana::{db, evaluate};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -174,6 +174,7 @@ impl Window<'_> {
     fn shot(&mut self, name: &str) {
         self.h.run_ok();
         if let Some(folder) = std::env::var_os("SHOTS") {
+            std::fs::create_dir_all(&folder).unwrap();
             self.h.render().unwrap().save(Path::new(&folder).join(format!("{name}.png"))).unwrap();
         }
     }
@@ -551,7 +552,7 @@ fn answers_that_come_late() {
     // Both have read the old text by now.
     std::thread::sleep(Duration::from_millis(200));
     let (ctx, folder) = (w.h.ctx.clone(), w.folder.clone());
-    w.h.state_mut().import(canvas.to_str().unwrap(), folder.to_str().unwrap(), true, &ctx).unwrap();
+    w.h.state_mut().import(canvas.to_str().unwrap(), folder.to_str().unwrap(), Replace::Everything, &ctx).unwrap();
     w.wait_for_the_ai();
     let node = db::get_node(&w.stored(), "health").unwrap();
     assert_eq!((node.label.as_str(), node.validation_score), ("Another Health", None));
@@ -646,7 +647,7 @@ fn a_new_niche_with_an_old_id_starts_clean() {
     let canvas = w.folder.join("new.canvas");
     let text = r#"{"nodes":[{"id":"health","type":"text","text":"Another Health","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#;
     std::fs::write(&canvas, text).unwrap();
-    let import = |w: &mut Window, replace: bool| {
+    let import = |w: &mut Window, replace: Replace| {
         let (ctx, folder) = (w.h.ctx.clone(), w.folder.clone());
         w.h.state_mut().import(canvas.to_str().unwrap(), folder.to_str().unwrap(), replace, &ctx).unwrap();
         w.h.run_ok();
@@ -661,7 +662,7 @@ fn a_new_niche_with_an_old_id_starts_clean() {
     w.wait_for_the_ai();
     assert!(w.h.query_by_label("New draft").is_some());
     db::delete_node(&w.stored(), "health").unwrap();
-    import(&mut w, false);
+    import(&mut w, Replace::Nothing);
     w.select("health");
     assert_eq!(w.app().step.content, "");
     for _ in 0..4 {
@@ -673,6 +674,8 @@ fn a_new_niche_with_an_old_id_starts_clean() {
     // The same for its note, and for "Run all".
     w.mode(Mode::Explore);
     w.click("Write");
+    w.write("New: Tags", "old tag");
+    w.pause();
     w.write("Text of Note", "Second life. ");
     w.pause();
     w.mode(Mode::Evaluate);
@@ -682,7 +685,7 @@ fn a_new_niche_with_an_old_id_starts_clean() {
     w.h.step();
     assert!(!w.app().running.is_empty());
     let before = results(&w);
-    import(&mut w, true);
+    import(&mut w, Replace::Everything);
     w.wait_for_the_ai();
     assert!(results(&w) <= before + 1, "{}", results(&w));
     w.mode(Mode::Explore);
@@ -696,6 +699,88 @@ fn a_new_niche_with_an_old_id_starts_clean() {
         w.undo();
         assert!(!w.app().note.text.contains("Second life"));
     }
+    for _ in 0..4 {
+        w.h.get_by_label("New: Tags").focus();
+        w.undo();
+        assert_eq!(w.h.get_by_label("New: Tags").value().unwrap_or_default(), "");
+    }
+    w.close();
+}
+
+/// The database can be written but not read for a moment. What is in memory is old then, and must not be saved.
+#[test]
+fn old_copies_never_overwrite_newer_work() {
+    let mut w = Window::open("unread", Theme::Light);
+    let hide = |w: &Window, table: &str| {
+        w.stored().execute_batch(&format!("ALTER TABLE {table} RENAME TO hidden")).unwrap();
+    };
+    let show = |w: &Window, table: &str| {
+        w.stored().execute_batch(&format!("ALTER TABLE hidden RENAME TO {table}")).unwrap();
+    };
+    w.mode(Mode::Execute);
+    w.select("health");
+    w.step(2);
+    hide(&w, "research_jobs");
+    w.write("Text of Your plan", "Latest");
+    w.pause();
+    w.h.get_by_label("Your map can't be read right now");
+    assert!(w.h.query_by_label("Text of Your plan").is_none());
+    w.click("Try again");
+    w.shot("24-unread");
+    show(&w, "research_jobs");
+    w.click("Try again");
+    w.step(1);
+    w.step(2);
+    assert_eq!(w.app().step.content, "Latest");
+    w.write("What you already know", "More");
+    w.pause();
+    let steps = evaluate::steps(&w.stored(), "health").unwrap();
+    assert_eq!((steps[0].content.as_str(), steps[0].notes.as_str()), ("Latest", "More"));
+
+    // "Run all" stops, instead of going on without knowing what was changed by hand.
+    w.mode(Mode::Evaluate);
+    w.h.get_by_label_contains("Run all").click();
+    w.h.step();
+    evaluate::save_result(&w.stored(), "health", "lean-canvas", &json!({"problem": "Mine"}), "edited").unwrap();
+    hide(&w, "research_jobs");
+    w.wait_for_the_ai();
+    show(&w, "research_jobs");
+    w.click("Try again");
+    let lean = |w: &Window| {
+        let results = evaluate::evaluation(&w.stored(), "health").unwrap().results;
+        results.into_iter().find(|r| r.framework == "lean-canvas").unwrap()
+    };
+    assert_eq!(lean(&w).data["problem"], "Mine");
+    assert_eq!(
+        w.app().detail.evaluation.results.iter().find(|r| r.framework == "lean-canvas").unwrap().model,
+        "edited"
+    );
+
+    // The same for the map: a note that was imported again isn't replaced by the one from before.
+    w.mode(Mode::Explore);
+    w.select("wealth");
+    let canvas = w.folder.join("new.canvas");
+    let text = r#"{"nodes":[{"id":"wealth","type":"text","text":"Wealth\n\nImported","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#;
+    std::fs::write(&canvas, text).unwrap();
+    // Work was added, so this isn't the starter map any more.
+    let (ctx, folder) = (w.h.ctx.clone(), w.folder.clone());
+    let (canvas, folder) = (canvas.to_str().unwrap(), folder.to_str().unwrap());
+    assert!(w.h.state_mut().import(canvas, folder, Replace::StarterMap, &ctx).unwrap_err().contains("meantime"));
+    assert_eq!(w.app().nodes.len(), 4);
+    db::update_node(
+        &w.stored(),
+        "wealth",
+        &db::UpdateNodeInput { markdown: Some("Newer".into()), ..Default::default() },
+    )
+    .unwrap();
+    hide(&w, "edges");
+    w.h.state_mut().unread = Some("test".into());
+    w.h.run_ok();
+    w.click("Try again");
+    assert!(w.app().unread.is_some());
+    show(&w, "edges");
+    w.click("Try again");
+    assert_eq!(w.app().note.text, "Newer");
     w.close();
 }
 
@@ -744,7 +829,8 @@ fn real_vault() {
     let mut w = Window::open("real", Theme::Dark);
     let env = |name: &str| std::env::var(name).unwrap();
     let ctx = w.h.ctx.clone();
-    let done = w.h.state_mut().import(&env("KERVANA_CANVAS"), &env("KERVANA_VAULT"), true, &ctx).unwrap();
+    let done =
+        w.h.state_mut().import(&env("KERVANA_CANVAS"), &env("KERVANA_VAULT"), Replace::Everything, &ctx).unwrap();
     println!("{done}");
     w.h.run_ok();
     w.shot("30-real-map");

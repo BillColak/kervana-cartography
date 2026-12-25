@@ -18,7 +18,7 @@ sources: [src/import.rs, src/export.rs, src/ui/dialogs.rs]
   if it fails nothing is lost. It doesn't start when a note can't be read, because a wrong vault folder would trade real
   work for empty boxes. The map is laid out again afterwards, because cards are taller here than in Obsidian.
 - "Replace everything" is only ticked from the start while the map is the untouched starter map (`seed::untouched`). That is
-  checked again when you press Import.
+  checked again during the import, under the same lock.
 - Paths and links that lead out of the vault are not read. A connection that would close a circle is left out.
 - Tags, pain points and audiences are read from the notes. Colours follow the canvas.
 - **Export:** `Kervana Export <date and time>/` with one note per niche, evaluations and accepted steps included, and

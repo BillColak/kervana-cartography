@@ -29,6 +29,8 @@ sources: [src/ui/map.rs, src/ui/note.rs, src/notes.rs, src/tree.rs]
 - egui has no bold font here: bold is a stronger colour, and normal text is a little lighter to make that visible.
 - A save that fails says so below the note. Then nothing takes the text off the screen: not another niche or mode, not an
   import, not closing the window. The user keeps it or discards it.
+- When the map or a niche can't be read, the app shows only that and "Try again" (`App::unread`). What is in memory can be
+  old then, and saving from it would overwrite newer work.
 - Every text field that belongs to a niche or step has its own id. egui keeps the undo history per id, so with a shared one
   Ctrl+Z would put the text of one niche in another. The id includes `created_at`: an import can bring back an id that was
   used before, and `db::born` never gives out the same time twice.

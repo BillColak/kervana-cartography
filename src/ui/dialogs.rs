@@ -13,6 +13,18 @@ use egui_phosphor::regular as ph;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+const NOT_THE_STARTER: &str = "Something was added to your map in the meantime, so “Replace everything” isn't ticked any \
+                               more. Check that and import again.";
+
+/// What an import may delete.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Replace {
+    Nothing,
+    /// Only while the map is still the untouched starter map.
+    StarterMap,
+    Everything,
+}
+
 #[derive(PartialEq)]
 pub enum Dialog {
     None,
@@ -421,27 +433,41 @@ impl App {
         let ready = !clean(&form.canvas).is_empty() && !clean(&form.vault).is_empty();
         let answer = buttons(ui, "Import", ready);
         if answer == Some(true) {
-            // An AI answer may have come in since the window was opened.
-            if form.suggested && !seed::untouched(&self.conn()).unwrap_or(false) {
+            let replace = match (form.replace, form.suggested) {
+                (false, _) => Replace::Nothing,
+                (_, true) => Replace::StarterMap,
+                _ => Replace::Everything,
+            };
+            let done = self.import(clean(&form.canvas), clean(&form.vault), replace, ui.ctx());
+            if done.as_ref().is_err_and(|e| e == NOT_THE_STARTER) {
                 (form.replace, form.suggested) = (false, false);
-                let text = "Something was added to your map in the meantime, so “Replace everything” isn't ticked any more. \
-                            Check that and import again.";
-                form.done = Some(Err(text.into()));
-                return false;
             }
-            form.done = Some(self.import(clean(&form.canvas), clean(&form.vault), form.replace, ui.ctx()));
+            form.done = Some(done);
             return false;
         }
         answer.is_some()
     }
 
     /// Returns what happened, in words.
-    pub fn import(&mut self, canvas: &str, vault: &str, replace: bool, ctx: &egui::Context) -> Result<String, String> {
+    pub fn import(
+        &mut self,
+        canvas: &str,
+        vault: &str,
+        replace: Replace,
+        ctx: &egui::Context,
+    ) -> Result<String, String> {
         if !self.flush() {
             return Err("Your last change isn't saved yet, so nothing was imported.".into());
         }
         let text = std::fs::read_to_string(canvas).map_err(|e| format!("Can't read the canvas: {e}"))?;
-        let r = import::import(&self.conn(), &text, Path::new(vault), replace)?;
+        let r = {
+            // One lock for both: an AI answer may have come in since the window was opened, or while the file was read.
+            let conn = self.conn();
+            if replace == Replace::StarterMap && !seed::untouched(&conn)? {
+                return Err(NOT_THE_STARTER.into());
+            }
+            import::import(&conn, &text, Path::new(vault), replace != Replace::Nothing)?
+        };
         self.vault = vault.into();
         self.reload();
         self.load_selected();
@@ -449,7 +475,7 @@ impl App {
         let second = self.nodes.iter().filter(|n| top.iter().any(|t| Some(&t.id) == n.parent_id.as_ref()));
         let open: Vec<String> = top.iter().copied().chain(second).map(|n| n.id.clone()).collect();
         self.open.extend(open);
-        if replace {
+        if replace != Replace::Nothing {
             // Both belong to the niches that were here before.
             self.drafts.clear();
             self.queue = None;

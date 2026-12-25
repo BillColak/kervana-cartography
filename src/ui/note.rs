@@ -186,6 +186,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let edit = TextEdit::singleline(&mut self.note.adding[i]).hint_text(hint).margin(FIELD);
+                let edit = edit.id(Id::new((hint, &node.id, node.created_at)));
                 let edit = ui.add(edit.desired_width(ui.available_width() - 48.0));
                 edit.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("New: {name}"))

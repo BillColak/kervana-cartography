@@ -2,6 +2,7 @@
 //! `App` holds what is on screen. Every change goes to the database first and then shows here.
 mod charts;
 mod dialogs;
+pub use dialogs::Replace;
 mod evaluate;
 mod execute;
 mod map;
@@ -69,8 +70,6 @@ enum Done {
 /// What is stored about the selected niche next to its card.
 #[derive(Default)]
 pub struct Detail {
-    /// Id and `created_at` of the niche.
-    of: Option<(String, i64)>,
     pub evaluation: Evaluation,
     pub steps: Vec<StepResult>,
     suggestions: Vec<SubNicheSuggestion>,
@@ -86,6 +85,9 @@ pub struct App {
     /// Everything selected on the map, the selected niche included.
     pub marked: HashSet<String>,
     pub detail: Detail,
+    /// Why the map or the selected niche couldn't be read. What is in memory can be old then, and saving from it would
+    /// overwrite newer work. So nothing else is shown until reading works again.
+    pub unread: Option<String>,
     pub mode: Mode,
     pub side: Option<Side>,
     sidebar: bool,
@@ -253,6 +255,7 @@ impl App {
             selected: None,
             marked: HashSet::new(),
             detail: Detail::default(),
+            unread: None,
             mode: Mode::Explore,
             side: Some(Side::Note),
             sidebar: true,
@@ -316,8 +319,9 @@ impl App {
     fn reload(&mut self) {
         let read = |conn: &Connection| Ok((db::get_all_nodes(conn)?, db::get_edges(conn)?));
         let result = read(&self.conn());
-        if let Some((nodes, edges)) = self.check("Can't read the map", result) {
-            (self.nodes, self.edges) = (nodes, edges);
+        match result {
+            Ok((nodes, edges)) => (self.nodes, self.edges) = (nodes, edges),
+            Err(error) => self.unread = Some(error),
         }
         let (indexed, _) = embeddings::get_embedding_stats(&self.conn());
         self.indexed = indexed;
@@ -338,12 +342,11 @@ impl App {
     }
 
     fn load_detail(&mut self) {
-        let read = |conn: &Connection, id: &str, born: i64| {
+        let read = |conn: &Connection, id: &str| {
             let suggestions: Option<ExpandNodeResponse> = ai_research::latest(conn, id, "EXPAND")?;
             let pains: Option<PainPointsResponse> = ai_research::latest(conn, id, "PAIN_POINTS")?;
             let validation: Option<ValidateResponse> = ai_research::latest(conn, id, "VALIDATE")?;
             Ok(Detail {
-                of: Some((id.to_string(), born)),
                 evaluation: evaluation::evaluation(conn, id)?,
                 steps: evaluation::steps(conn, id)?,
                 suggestions: suggestions.map(|r| r.suggestions).unwrap_or_default(),
@@ -351,17 +354,16 @@ impl App {
                 validation: validation.map(|r| r.validation),
             })
         };
-        let now = self.selected_node().map(|n| (n.id, n.created_at));
-        let result = match &now {
-            Some((id, born)) => read(&self.conn(), id, *born),
+        let result = match &self.selected {
+            Some(id) => read(&self.conn(), id),
             None => Ok(Detail::default()),
         };
-        match self.check("Can't read this niche", result) {
-            Some(detail) => self.detail = detail,
-            // What was read before still counts.
-            None if self.detail.of == now => {}
-            // Its plan would look empty, and typing in it would overwrite the real one.
-            None => (self.detail, self.selected) = (Detail::default(), None),
+        match result {
+            Ok(detail) => self.detail = detail,
+            Err(error) => {
+                self.unread = Some(error);
+                return;
+            }
         }
         // The score is stored on the niche as well.
         let (score, basis) = (self.detail.evaluation.fit_score, self.detail.evaluation.fit_basis);
@@ -372,6 +374,35 @@ impl App {
             }
             (node.fit_score, node.fit_basis) = (score, basis);
         }
+    }
+
+    fn read_again(&mut self) {
+        self.unread = None;
+        self.reload();
+        self.load_detail();
+        // Text that isn't saved stays. Everything else comes from what was just read.
+        if self.unread.is_none() && self.flush() {
+            self.load_selected();
+        }
+    }
+
+    fn keep_open_when_unsaved(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.flush() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    fn unread_page(&mut self, ui: &mut Ui, error: &str) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.35);
+            heading(ui, "Your map can't be read right now");
+            let text = format!("What you saved is still in the database. The problem: {error}");
+            ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
+            ui.add_space(10.0);
+            if ui.add(primary("Try again")).clicked() {
+                self.read_again();
+            }
+        });
     }
 
     /// Saves text that is still waiting for its pause. Returns false when that fails: then nothing may happen that
@@ -521,7 +552,7 @@ impl App {
             return;
         }
         // The AI reads the database, so it has to hold what is on screen.
-        if !self.flush() {
+        if !self.flush() || self.unread.is_some() {
             self.queue.take_if(|(now, _)| *now == job);
             return;
         }
@@ -573,6 +604,7 @@ impl App {
                     // Another analysis can run at the same time, and has nothing to do with "Run all".
                     if let Some((_, mut rest)) = self.queue.take_if(|(now, _)| *now == job)
                         && done.is_some()
+                        && self.unread.is_none()
                     // Stop at the first failure.
                     {
                         // One that was run by hand in the meantime can have been changed by hand as well.
@@ -879,6 +911,15 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         let p = Palette::of(ui.visuals());
         let bar = Frame::new().fill(p.panel);
+        if let Some(error) = self.unread.clone() {
+            egui::CentralPanel::default().frame(bar).show(ui, |ui| self.unread_page(ui, &error));
+            self.keep_open_when_unsaved(&ctx);
+            if self.dialog == Dialog::Unsaved {
+                self.dialogs(&ctx);
+            }
+            self.show_toasts(&ctx);
+            return;
+        }
         Panel::top("toolbar")
             .exact_size(50.0)
             .frame(bar.inner_margin(Margin::symmetric(12, 0)))
@@ -913,12 +954,13 @@ impl eframe::App for App {
             Mode::Execute => self.execute_page(ui, bar),
         }
         // After the text fields, which may just have been given the last letters.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.flush() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
+        self.keep_open_when_unsaved(&ctx);
         self.dialogs(&ctx);
         self.show_toasts(&ctx);
         self.save_when_due(&ctx);
+        if self.unread.is_some() {
+            ctx.request_repaint();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
