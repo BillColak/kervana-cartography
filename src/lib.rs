@@ -72,10 +72,8 @@ fn beside(path: &Path, ending: &str) -> PathBuf {
 /// Through SQLite, because the newest changes can still be in a file next to the database.
 /// Only a finished copy gets the real name.
 fn copy(old: &Path, new: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let unfinished = beside(new, ".part");
-    if unfinished.exists() {
-        fs::remove_file(&unfinished)?;
-    }
+    // A new name every time: SQLite refuses a file that exists, and somebody else's isn't ours to delete.
+    let unfinished = beside(new, &format!(".{}.part", db::born()));
     let to = unfinished.to_str().ok_or("the folder's name has characters SQLite can't use")?;
     Connection::open_with_flags(old, OpenFlags::SQLITE_OPEN_READ_ONLY)?.execute("VACUUM INTO ?1", [to])?;
     Ok(fs::rename(unfinished, new)?)

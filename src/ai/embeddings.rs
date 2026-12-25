@@ -70,17 +70,18 @@ impl EmbeddingService {
     }
 }
 
-/// Embed a niche unless its text is unchanged since last time.
-fn index_one(db: &Mutex<Connection>, service: &EmbeddingService, node_id: &str) -> Result<(), String> {
-    let (text, hash) = {
+/// Embed a niche unless its text is unchanged since last time. Returns the `created_at` of that niche.
+fn index_one(db: &Mutex<Connection>, service: &EmbeddingService, node_id: &str) -> Result<i64, String> {
+    let (text, hash, born) = {
         let conn = db.lock().unwrap();
-        let text = node_text(&conn, &db::get_node(&conn, node_id)?);
+        let node = db::get_node(&conn, node_id)?;
+        let text = node_text(&conn, &node);
         // The model is part of the hash: vectors from different models can't be compared.
         let hash = content_hash(&format!("{}\n{text}", service.model));
         if get_embedding(&conn, node_id).is_some_and(|e| e.content_hash == hash) {
-            return Ok(());
+            return Ok(node.created_at);
         }
-        (text, hash)
+        (text, hash, node.created_at)
     };
     let embedding = service.embed(&text)?;
     let stored = NodeEmbedding {
@@ -91,7 +92,9 @@ fn index_one(db: &Mutex<Connection>, service: &EmbeddingService, node_id: &str) 
         model: service.model.clone(),
         created_at: db::now(),
     };
-    store_embedding(&db.lock().unwrap(), &stored)
+    let conn = db.lock().unwrap();
+    db::still_there(&conn, node_id, born)?;
+    store_embedding(&conn, &stored).map(|_| born)
 }
 
 /// Index every niche. An error says how many are missing and why.
@@ -105,12 +108,12 @@ pub fn index_all(db: &Mutex<Connection>) -> Result<(), String> {
     }
 }
 
-/// The five niches most like this one, with how alike they are (0-1).
-pub fn similar(db: &Mutex<Connection>, node_id: &str) -> Result<Vec<(String, f64)>, String> {
-    index_one(db, &EmbeddingService::new()?, node_id)?;
+/// The five niches most like this one, with how alike they are (0-1), and the `created_at` of the one asked about.
+pub fn similar(db: &Mutex<Connection>, node_id: &str) -> Result<(Vec<(String, f64)>, i64), String> {
+    let born = index_one(db, &EmbeddingService::new()?, node_id)?;
     let conn = db.lock().unwrap();
     let own = get_embedding(&conn, node_id).ok_or("The niche was not indexed")?;
-    Ok(find_similar(&conn, &own, 5))
+    Ok((find_similar(&conn, &own, 5), born))
 }
 
 // ─── Content hashing (to skip re-embedding unchanged nodes) ───

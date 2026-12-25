@@ -1,4 +1,5 @@
 use rusqlite::{Connection, OptionalExtension, Result as SqliteResult};
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MarketNode {
@@ -64,6 +65,15 @@ pub struct UpdateNodeInput {
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// For `created_at`: the time, but never the same twice while the program runs. Together with the id it tells a niche
+/// from the one that took its place.
+pub fn born() -> i64 {
+    static LAST: Mutex<i64> = Mutex::new(0);
+    let mut last = LAST.lock().unwrap();
+    *last = now().max(*last + 1);
+    *last
 }
 
 pub fn new_id(conn: &Connection, prefix: &str) -> Result<String, String> {
@@ -288,7 +298,7 @@ pub fn still_there(conn: &Connection, id: &str, created_at: i64) -> Result<(), S
 
 pub fn create_node(conn: &Connection, input: &CreateNodeInput) -> Result<MarketNode, String> {
     let id = new_id(conn, "node")?;
-    let now = now();
+    let now = born();
     let x = input.x.unwrap_or(0.0);
     let y = input.y.unwrap_or(0.0);
 
@@ -303,7 +313,7 @@ pub fn create_node(conn: &Connection, input: &CreateNodeInput) -> Result<MarketN
 }
 
 pub fn update_node(conn: &Connection, id: &str, input: &UpdateNodeInput) -> Result<MarketNode, String> {
-    let now = now();
+    let now = born();
 
     let mut updates = Vec::new();
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -515,6 +525,8 @@ mod tests {
         assert!(create_edge(&conn, &ids[59], &ids[0], "#fff").is_err());
         assert_eq!(ancestors(&conn, &ids[59]).len(), 59);
         assert_eq!(ancestors(&conn, &ids[59])[0], "n0");
+        let times: Vec<i64> = (0..50).map(|_| born()).collect();
+        assert!(times.windows(2).all(|t| t[0] < t[1]), "two niches made in the same millisecond are still two");
         // Damaged data must not hang anything.
         conn.execute("UPDATE nodes SET parent_id = ?1 WHERE id = ?2", [&ids[59], &ids[0]]).unwrap();
         assert_eq!(ancestors(&conn, &ids[59]).len(), 59);

@@ -56,16 +56,21 @@ pub enum Job {
     Similar(String),
 }
 
+/// Id and `created_at` of a niche, and the step.
+type DraftKey = (String, i64, i64);
+
 enum Done {
     Stored,
-    /// With the `created_at` of the niche it is for.
+    // With the `created_at` of the niche they are for.
     Draft(String, i64),
-    Similar(Vec<(String, f64)>),
+    Similar(Vec<(String, f64)>, i64),
 }
 
 /// What is stored about the selected niche next to its card.
 #[derive(Default)]
 pub struct Detail {
+    /// Id and `created_at` of the niche.
+    of: Option<(String, i64)>,
     pub evaluation: Evaluation,
     pub steps: Vec<StepResult>,
     suggestions: Vec<SubNicheSuggestion>,
@@ -111,7 +116,7 @@ pub struct App {
     queue: Option<(Job, Vec<String>)>,
     pub step: execute::Draft,
     /// AI drafts the user hasn't decided about yet.
-    drafts: HashMap<(String, i64), String>,
+    drafts: HashMap<DraftKey, String>,
     /// Similar niches that were found while another dialog was open.
     similar: Option<Dialog>,
     /// How many niches the AI can find by meaning.
@@ -333,11 +338,12 @@ impl App {
     }
 
     fn load_detail(&mut self) {
-        let read = |conn: &Connection, id: &str| {
+        let read = |conn: &Connection, id: &str, born: i64| {
             let suggestions: Option<ExpandNodeResponse> = ai_research::latest(conn, id, "EXPAND")?;
             let pains: Option<PainPointsResponse> = ai_research::latest(conn, id, "PAIN_POINTS")?;
             let validation: Option<ValidateResponse> = ai_research::latest(conn, id, "VALIDATE")?;
             Ok(Detail {
+                of: Some((id.to_string(), born)),
                 evaluation: evaluation::evaluation(conn, id)?,
                 steps: evaluation::steps(conn, id)?,
                 suggestions: suggestions.map(|r| r.suggestions).unwrap_or_default(),
@@ -345,11 +351,18 @@ impl App {
                 validation: validation.map(|r| r.validation),
             })
         };
-        let result = match &self.selected {
-            Some(id) => read(&self.conn(), id),
+        let now = self.selected_node().map(|n| (n.id, n.created_at));
+        let result = match &now {
+            Some((id, born)) => read(&self.conn(), id, *born),
             None => Ok(Detail::default()),
         };
-        self.detail = self.check("Can't read this niche", result).unwrap_or_default();
+        match self.check("Can't read this niche", result) {
+            Some(detail) => self.detail = detail,
+            // What was read before still counts.
+            None if self.detail.of == now => {}
+            // Its plan would look empty, and typing in it would overwrite the real one.
+            None => (self.detail, self.selected) = (Detail::default(), None),
+        }
         // The score is stored on the niche as well.
         let (score, basis) = (self.detail.evaluation.fit_score, self.detail.evaluation.fit_basis);
         let selected = self.selected.clone();
@@ -371,20 +384,21 @@ impl App {
         saved
     }
 
-    /// Select without moving the map, for a click on the map itself.
-    fn pick(&mut self, id: Option<&str>) {
+    /// Select without moving the map, for a click on the map itself. Returns false when the text of the niche before it
+    /// can't be saved, so that one stays selected.
+    fn pick(&mut self, id: Option<&str>) -> bool {
         let id = id.map(String::from);
         let same = self.selected == id;
         if !same && !self.flush() {
-            return;
+            return false;
         }
         self.marked = id.iter().cloned().collect();
-        if same {
-            return;
+        if !same {
+            self.selected = id;
+            self.queue = None;
+            self.load_selected();
         }
-        self.selected = id;
-        self.queue = None;
-        self.load_selected();
+        true
     }
 
     /// Puts what is stored about the selected niche on screen.
@@ -404,14 +418,17 @@ impl App {
 
     /// Select from anywhere else, and bring the niche into view.
     pub fn select(&mut self, id: Option<&str>) {
-        self.pick(id);
-        self.view.center = id.map(String::from);
+        if self.pick(id) {
+            self.view.center = id.map(String::from);
+        }
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
-        self.flush();
-        self.mode = mode;
-        self.read_or_write();
+        // One unsaved text at a time, so the question about it is clear.
+        if self.mode == mode || self.flush() {
+            self.mode = mode;
+            self.read_or_write();
+        }
     }
 
     /// An empty text is there to be written, a filled one is mostly read.
@@ -505,7 +522,7 @@ impl App {
         }
         // The AI reads the database, so it has to hold what is on screen.
         if !self.flush() {
-            self.queue = None;
+            self.queue.take_if(|(now, _)| *now == job);
             return;
         }
         let (db, sender, ctx) = (self.db.clone(), self.sender.clone(), ctx.clone());
@@ -519,7 +536,7 @@ impl App {
                     evaluation::draft_step(&db, id, *step, &notes).map(|(text, born)| Done::Draft(text, born))
                 }
                 Job::Index => embeddings::index_all(&db).map(|_| Done::Stored),
-                Job::Similar(id) => embeddings::similar(&db, id).map(Done::Similar),
+                Job::Similar(id) => embeddings::similar(&db, id).map(|(found, born)| Done::Similar(found, born)),
             };
             // Nobody listens any more once the window is closed.
             let _ = sender.send((job, result));
@@ -555,9 +572,14 @@ impl App {
                     }
                     // Another analysis can run at the same time, and has nothing to do with "Run all".
                     if let Some((_, mut rest)) = self.queue.take_if(|(now, _)| *now == job)
-                        && done.is_some() // Stop at the first failure.
-                        && !rest.is_empty()
+                        && done.is_some()
+                    // Stop at the first failure.
                     {
+                        // One that was run by hand in the meantime can have been changed by hand as well.
+                        rest.retain(|f| !self.detail.evaluation.results.iter().any(|r| r.framework == *f));
+                        if rest.is_empty() {
+                            continue;
+                        }
                         let next = rest.remove(0);
                         self.open_framework(&next);
                         let next = Job::Framework(id.clone(), next);
@@ -568,7 +590,7 @@ impl App {
                 (Job::Step(id, step), Some(Done::Draft(text, born))) => {
                     let result = db::still_there(&self.conn(), id, born);
                     if self.check(what, result).is_some() {
-                        self.drafts.insert((id.clone(), *step), text);
+                        self.drafts.insert((id.clone(), born, *step), text);
                     }
                 }
                 (Job::Index, done) => {
@@ -577,9 +599,12 @@ impl App {
                         self.toast("Every niche is indexed. AI answers now use related niches.", false);
                     }
                 }
-                (Job::Similar(id), Some(Done::Similar(found))) => {
+                (Job::Similar(id), Some(Done::Similar(found, born))) => {
                     self.reload();
-                    self.similar = Some(Dialog::Similar(id.clone(), found));
+                    let result = db::still_there(&self.conn(), id, born);
+                    if self.check(what, result).is_some() {
+                        self.similar = Some(Dialog::Similar(id.clone(), found));
+                    }
                 }
                 _ => {}
             }
@@ -851,9 +876,6 @@ impl eframe::App for App {
         {
             self.dialog = similar;
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.flush() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
         self.shortcuts(&ctx);
         let p = Palette::of(ui.visuals());
         let bar = Frame::new().fill(p.panel);
@@ -889,6 +911,10 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(bar).show(ui, |ui| self.evaluate_page(ui));
             }
             Mode::Execute => self.execute_page(ui, bar),
+        }
+        // After the text fields, which may just have been given the last letters.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.flush() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.dialogs(&ctx);
         self.show_toasts(&ctx);

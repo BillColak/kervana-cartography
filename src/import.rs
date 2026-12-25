@@ -20,8 +20,14 @@ struct ObsidianNode {
     height: f64,
     color: Option<String>,
     /// Only in our own exports.
-    #[serde(rename = "kervanaLabel")]
-    label: Option<String>,
+    kervana: Option<Original>,
+}
+
+/// The real name of a niche. It counts until the file is renamed.
+#[derive(Debug, Deserialize)]
+struct Original {
+    label: String,
+    file: String,
 }
 
 /// Obsidian canvas edge format
@@ -197,7 +203,8 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
         files.iter().filter_map(|f| Some((*f, read_markdown(vault, f)?.replace("\r\n", "\n")))).collect();
     let missing: Vec<&str> = files.iter().copied().filter(|f| !texts.contains_key(f)).collect();
     // Without its notes a canvas is only boxes, and replacing would trade real work for them.
-    if !missing.is_empty() && (clear_existing || texts.is_empty()) {
+    let nothing = texts.is_empty() && canvas.nodes.iter().all(|n| n.file.is_some());
+    if !missing.is_empty() && (clear_existing || nothing) {
         let hint = if texts.is_empty() {
             "Is this the right vault folder?"
         } else {
@@ -234,7 +241,7 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
     let mut result =
         ImportResult { nodes_imported: 0, edges_imported: 0, files_read: 0, already_present: 0, errors: Vec::new() };
     let mut added = HashSet::new();
-    let now = db::now();
+    let now = db::born();
 
     for node in &canvas.nodes {
         if !clear_existing && db::get_node(&tx, &node.id).is_ok() {
@@ -247,7 +254,8 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
                 true => result.files_read += 1,
                 false => result.errors.push(format!("Could not read: {file}")),
             }
-            let label = node.label.clone().filter(|l| export::real_name(l, file));
+            let same_file = |o: &&Original| file.rsplit('/').next() == Some(o.file.as_str());
+            let label = node.kervana.as_ref().filter(same_file).map(|o| o.label.clone());
             let text = texts.get(file.as_str()).map(|t| export::without_results(t)).unwrap_or_default();
             (label.unwrap_or_else(|| label_from_file(file)), text)
         } else {
@@ -429,6 +437,12 @@ mod tests {
         assert!(import(&conn, &canvas("Gone.md"), here, true).unwrap_err().contains("1 of 2"));
         assert_eq!(db::get_all_nodes(&conn).unwrap(), before);
         assert_eq!(crate::evaluate::evaluation(&conn, "health").unwrap().accepted_steps, 1);
+        let mixed =
+            canvas("Gone.md").replace(r#""type":"file","file":"Cargo.toml""#, r#""type":"text","text":"Typed""#);
+        assert_eq!(import(&conn, &mixed, wrong, false).unwrap().nodes_imported, 2);
+        for id in ["n", "m"] {
+            db::delete_node(&conn, id).unwrap();
+        }
         // Adding is harmless, so one missing note doesn't stop it.
         let added = import(&conn, &canvas("Gone.md"), here, false).unwrap();
         assert_eq!((added.nodes_imported, added.errors.len()), (2, 1));

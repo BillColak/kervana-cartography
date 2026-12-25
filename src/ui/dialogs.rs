@@ -43,6 +43,8 @@ pub struct Import {
     vault: String,
     canvas: String,
     replace: bool,
+    /// The app ticked `replace`, not the user.
+    suggested: bool,
     done: Option<Result<String, String>>,
 }
 
@@ -129,7 +131,8 @@ impl App {
         // An untouched starter map is the one thing an import should replace without being asked.
         let result = seed::untouched(&self.conn());
         let replace = self.check("Can't read the map", result).unwrap_or(false);
-        self.dialog = Dialog::Import(Import { vault: self.vault.clone(), replace, ..Default::default() });
+        self.dialog =
+            Dialog::Import(Import { vault: self.vault.clone(), replace, suggested: replace, ..Default::default() });
     }
 
     pub(super) fn export_vault(&mut self) {
@@ -313,6 +316,9 @@ impl App {
             let result = ids.iter().try_for_each(|id| db::delete_node(&self.conn(), id));
             self.check("Could not delete", result);
             self.reload();
+            if self.selected.is_none() {
+                self.queue = None;
+            }
             self.load_selected();
         }
         answer.is_some()
@@ -386,7 +392,9 @@ impl App {
             });
         }
         ui.add_space(4.0);
-        check(ui, &mut form.replace, "Replace everything in the app", "Replace everything in the app");
+        if check(ui, &mut form.replace, "Replace everything in the app", "Replace everything in the app").changed() {
+            form.suggested = false;
+        }
         if form.replace {
             notice(ui, p.amber, |ui| {
                 let text = "Niches that aren't in this canvas are deleted, with their notes, evaluations and plans. \
@@ -413,6 +421,14 @@ impl App {
         let ready = !clean(&form.canvas).is_empty() && !clean(&form.vault).is_empty();
         let answer = buttons(ui, "Import", ready);
         if answer == Some(true) {
+            // An AI answer may have come in since the window was opened.
+            if form.suggested && !seed::untouched(&self.conn()).unwrap_or(false) {
+                (form.replace, form.suggested) = (false, false);
+                let text = "Something was added to your map in the meantime, so “Replace everything” isn't ticked any more. \
+                            Check that and import again.";
+                form.done = Some(Err(text.into()));
+                return false;
+            }
             form.done = Some(self.import(clean(&form.canvas), clean(&form.vault), form.replace, ui.ctx()));
             return false;
         }
@@ -434,8 +450,9 @@ impl App {
         let open: Vec<String> = top.iter().copied().chain(second).map(|n| n.id.clone()).collect();
         self.open.extend(open);
         if replace {
-            // Written for the texts that were here before.
+            // Both belong to the niches that were here before.
             self.drafts.clear();
+            self.queue = None;
             // Cards are taller here than in Obsidian.
             self.tidy(ctx);
         }

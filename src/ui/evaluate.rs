@@ -324,7 +324,7 @@ impl App {
             ui.add_space(10.0);
             // The new answer would replace whatever is changed while it runs.
             // Ids of their own for each niche, or undo would bring back the text of another one.
-            let ids = ui.push_id((&node.id, &def.id), |ui| {
+            let ids = ui.push_id((&node.id, node.created_at, &def.id), |ui| {
                 ui.add_enabled_ui(!running, |ui| view(ui, &def.id, &mut data)).inner
             });
             if ids.inner {

@@ -94,7 +94,7 @@ impl App {
             let (dot, _) = ui.allocate_exact_size(vec2(12.0, 28.0), egui::Sense::hover());
             ui.painter().circle_filled(dot.center(), 5.5, color(&node.color));
             let name = TextEdit::multiline(&mut self.note.name).desired_rows(1).font(strong(17.0)).frame(Frame::new());
-            let name = name.id(Id::new(("name", &node.id)));
+            let name = name.id(Id::new(("name", &node.id, node.created_at)));
             let name = ui.add(name.desired_width(ui.available_width() - 10.0)).on_hover_text("Rename this niche");
             name.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Name"));
             if name.changed() {
@@ -118,7 +118,8 @@ impl App {
             // A copy: following a link saves the note first, which needs the text in its place.
             let mut text = self.note.text.clone();
             let hint = "Write in Markdown. [[Name]] links to another niche.";
-            let changed = self.markdown_editor(ui, "Note", Id::new(("note", &node.id)), &mut text, hint);
+            let changed =
+                self.markdown_editor(ui, "Note", Id::new(("note", &node.id, node.created_at)), &mut text, hint);
             // Following a link in the preview has already loaded another note.
             if self.note.id != node.id {
                 return;
@@ -291,8 +292,8 @@ impl App {
     }
 
     /// Markdown on the left and the finished page on the right, or one of the two where there is no room for both.
-    /// Returns whether the text changed. The id is different for every text: undo belongs to the id, so a shared one
-    /// would bring back the text of another niche.
+    /// Returns whether the text changed. The id is different for every text, and has the niche's `created_at` in it:
+    /// undo belongs to the id, so a shared one would bring back the text of another niche.
     pub(super) fn markdown_editor(&mut self, ui: &mut Ui, name: &str, id: Id, text: &mut String, hint: &str) -> bool {
         let both = ui.available_width() >= 620.0;
         ui.horizontal(|ui| {

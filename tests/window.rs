@@ -591,6 +591,151 @@ fn unusual_results_and_fresh_edits() {
     w.close();
 }
 
+const FULL: &str = "CREATE TRIGGER full BEFORE UPDATE OF markdown, fit_score ON nodes
+                    BEGIN SELECT RAISE(ABORT, 'disk is full'); END";
+
+#[test]
+fn a_full_disk_never_costs_text() {
+    let mut w = Window::open("full", Theme::Dark);
+    evaluate::save_result(&w.stored(), "health", "lean-canvas", &json!({"problem": "Falls"}), "m").unwrap();
+    evaluate::write_step(&w.stored(), "health", 2, "", "My saved plan", false).unwrap();
+    w.select("health");
+    w.click("Write");
+    w.stored().execute_batch(FULL).unwrap();
+    w.write("Text of Note", "The only copy. ");
+
+    // Nothing else can be opened or moved, so there is never more than one text at stake.
+    w.click_with("  Execute");
+    assert_eq!(w.app().mode, Mode::Explore);
+    w.click("Keep it");
+    let (at, before) = (w.at("wealth"), w.app().nodes.clone());
+    w.drag(at, at + vec2(80.0, 40.0));
+    w.click("Keep it");
+    let place = |nodes: &[db::MarketNode]| nodes.iter().map(|n| (n.x, n.y)).collect::<Vec<_>>();
+    assert_eq!(place(&w.app().nodes), place(&before));
+
+    // The last letters and the click on the close button can come together.
+    w.h.get_by_label("Text of Note").focus();
+    w.h.run_ok();
+    w.h.event(Event::Text("Bye.".into()));
+    let root = eframe::egui::ViewportId::ROOT;
+    w.h.input_mut().viewports.entry(root).or_default().events.push(eframe::egui::ViewportEvent::Close);
+    w.h.step();
+    let commands = &w.h.output().viewport_output[&root].commands;
+    assert!(commands.contains(&eframe::egui::ViewportCommand::CancelClose), "{commands:?}");
+    assert!(w.app().note.text.contains("Bye."));
+    w.h.run_ok();
+    w.click("Discard my change");
+
+    // A niche can still be read, and a change that wasn't saved isn't saved halfway.
+    w.mode(Mode::Execute);
+    w.step(2);
+    assert_eq!(w.app().step.content, "My saved plan");
+    let refused = evaluate::save_result(&w.stored(), "health", "lean-canvas", &json!({"problem": "New"}), "edited");
+    assert!(refused.is_err());
+    assert!(evaluate::write_step(&w.stored(), "health", 2, "", "New", false).is_err());
+    assert_eq!(evaluate::evaluation(&w.stored(), "health").unwrap().results[0].data["problem"], "Falls");
+    assert_eq!(evaluate::steps(&w.stored(), "health").unwrap()[0].content, "My saved plan");
+    w.close();
+}
+
+/// Importing a canvas can bring a niche back with an id that was used before.
+#[test]
+fn a_new_niche_with_an_old_id_starts_clean() {
+    let mut w = Window::open("again", Theme::Light);
+    let canvas = w.folder.join("new.canvas");
+    let text = r#"{"nodes":[{"id":"health","type":"text","text":"Another Health","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#;
+    std::fs::write(&canvas, text).unwrap();
+    let import = |w: &mut Window, replace: bool| {
+        let (ctx, folder) = (w.h.ctx.clone(), w.folder.clone());
+        w.h.state_mut().import(canvas.to_str().unwrap(), folder.to_str().unwrap(), replace, &ctx).unwrap();
+        w.h.run_ok();
+    };
+
+    // An AI draft that waits for an answer.
+    w.mode(Mode::Execute);
+    w.select("health");
+    w.write("Text of Your plan", "Old plan");
+    w.pause();
+    w.click_with("Draft with AI");
+    w.wait_for_the_ai();
+    assert!(w.h.query_by_label("New draft").is_some());
+    db::delete_node(&w.stored(), "health").unwrap();
+    import(&mut w, false);
+    w.select("health");
+    assert_eq!(w.app().step.content, "");
+    for _ in 0..4 {
+        w.h.get_by_label("Text of Your plan").focus();
+        w.undo();
+        assert_eq!(w.app().step.content, "");
+    }
+
+    // The same for its note, and for "Run all".
+    w.mode(Mode::Explore);
+    w.click("Write");
+    w.write("Text of Note", "Second life. ");
+    w.pause();
+    w.mode(Mode::Evaluate);
+    // Replacing keeps the results of a niche that is in the new map too, but the old "Run all" adds nothing to it.
+    let results = |w: &Window| evaluate::evaluation(&w.stored(), "health").unwrap().results.len();
+    w.h.get_by_label_contains("Run all").click();
+    w.h.step();
+    assert!(!w.app().running.is_empty());
+    let before = results(&w);
+    import(&mut w, true);
+    w.wait_for_the_ai();
+    assert!(results(&w) <= before + 1, "{}", results(&w));
+    w.mode(Mode::Explore);
+    w.select("health");
+    if let Some(write) = w.h.query_by_label("Write") {
+        write.click();
+        w.h.run_ok();
+    }
+    for _ in 0..4 {
+        w.h.get_by_label("Text of Note").focus();
+        w.undo();
+        assert!(!w.app().note.text.contains("Second life"));
+    }
+    w.close();
+}
+
+#[test]
+fn work_that_arrives_in_the_meantime_is_kept() {
+    let mut w = Window::open("meantime", Theme::Dark);
+    // "Replace everything" was ticked for an untouched map.
+    let canvas = w.folder.join("new.canvas");
+    std::fs::write(
+        &canvas,
+        r#"{"nodes":[{"id":"n","type":"text","text":"New","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#,
+    )
+    .unwrap();
+    w.click("Import and export");
+    w.click_with("Import from Obsidian");
+    w.write("Canvas file", canvas.to_str().unwrap());
+    let folder = w.folder.clone();
+    w.write("Vault folder", folder.to_str().unwrap());
+    evaluate::write_step(&w.stored(), "health", 1, "", "Arrived late", true).unwrap();
+    w.click("Import");
+    assert_eq!(w.app().nodes.len(), 4);
+    w.shot("23-import-again");
+    w.click("Import");
+    assert_eq!(w.app().nodes.len(), 5);
+    assert_eq!(evaluate::steps(&w.stored(), "health").unwrap().len(), 1);
+    w.click("Close");
+
+    // "Run all" leaves alone what was run and changed by hand while it was busy.
+    w.mode(Mode::Evaluate);
+    w.select("wealth");
+    w.h.get_by_label_contains("Run all").click();
+    w.h.step();
+    evaluate::save_result(&w.stored(), "wealth", "lean-canvas", &json!({"problem": "Mine"}), "edited").unwrap();
+    w.wait_for_the_ai();
+    let results = evaluate::evaluation(&w.stored(), "wealth").unwrap().results;
+    assert_eq!(results.len(), 9);
+    assert_eq!(results.iter().find(|r| r.framework == "lean-canvas").unwrap().data["problem"], "Mine");
+    w.close();
+}
+
 /// `KERVANA_CANVAS=<file> KERVANA_VAULT=<folder> SHOTS=<folder> cargo test --test window real -- --ignored`
 /// shows a real map. The vault is only read.
 #[test]

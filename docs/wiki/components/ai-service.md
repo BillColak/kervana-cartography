@@ -20,6 +20,7 @@ sources: [src/ai/service.rs, src/ai/research.rs, src/ai/embeddings.rs, .env.exam
 - "Validate niche" fills in the score and competition level. A value the user changed since the last run stays.
 - Answers are checked before they are stored: `evaluate::score` rejects an analysis with missing or impossible numbers.
 - An answer that comes after its niche was deleted or replaced by an import is thrown away (`db::still_there`).
+- "Run all" skips a framework that got a result in the meantime, because you may have changed it by hand.
 - Embeddings (Gemini or OpenAI) let prompts include related niches. The model name is part of the hash, because vectors
   from different models can't be compared, and only niches indexed by the same model are searched. The status bar says how
   many niches are indexed.

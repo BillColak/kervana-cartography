@@ -1,6 +1,6 @@
 //! Execute: the plan in 24 steps.
 use super::theme::{Palette, strong};
-use super::{App, Job, Mode, PAUSE, charts, heading, notice, page, panel, primary, small, title};
+use super::{App, DraftKey, Job, Mode, PAUSE, charts, heading, notice, page, panel, primary, small, title};
 use crate::evaluate::{self as evaluation, STEP_COUNT, STEPS, StepResult};
 use crate::tree;
 use eframe::egui::{
@@ -79,7 +79,7 @@ impl App {
             .show(ui, |ui| self.step_list(ui, &node.label, &tree::path_text(&self.nodes, &node.id)));
         let step = self.step.step;
         egui::CentralPanel::default().frame(bar).show(ui, |ui| {
-            page(ui, &format!("step {} {step}", node.id), 1000.0, |ui| self.step_form(ui, &node.id));
+            page(ui, &format!("step {} {step}", node.id), 1000.0, |ui| self.step_form(ui, &node.id, node.created_at));
         });
     }
 
@@ -128,7 +128,7 @@ impl App {
         }
     }
 
-    fn step_form(&mut self, ui: &mut Ui, id: &str) {
+    fn step_form(&mut self, ui: &mut Ui, id: &str, born: i64) {
         let p = Palette::of(ui.visuals());
         let step = self.step.step;
         let Some(def) = STEPS.iter().find(|s| s.step == step) else {
@@ -149,7 +149,7 @@ impl App {
 
         title(ui, "What you already know");
         let notes = TextEdit::multiline(&mut self.step.notes)
-            .id(Id::new(("know", id, step)))
+            .id(Id::new(("know", id, born, step)))
             .hint_text(&def.inputs)
             .desired_rows(3);
         let notes = ui.add(notes.desired_width(f32::INFINITY).margin(Margin::same(10)));
@@ -170,14 +170,14 @@ impl App {
             let hint = "Builds on your profile, your evaluation and the steps you accepted before this one.";
             ui.label(small(hint).weak());
         });
-        self.offer(ui, (id.to_string(), step));
+        self.offer(ui, (id.to_string(), born, step));
         ui.add_space(6.0);
 
         let mut content = self.step.content.clone();
         changed |= self.markdown_editor(
             ui,
             "Your plan",
-            Id::new(("plan", id, step)),
+            Id::new(("plan", id, born, step)),
             &mut content,
             "Write this step, or start from an AI draft.",
         );
@@ -213,7 +213,7 @@ impl App {
     }
 
     /// An AI draft never replaces what is already there. It fills an empty step and is offered otherwise.
-    fn offer(&mut self, ui: &mut Ui, key: (String, i64)) {
+    fn offer(&mut self, ui: &mut Ui, key: DraftKey) {
         let Some(draft) = self.drafts.get(&key).cloned() else {
             return;
         };

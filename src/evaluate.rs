@@ -232,19 +232,25 @@ fn get_results(conn: &Connection, node_id: &str) -> Result<Vec<FrameworkResult>,
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
-/// Read everything for a node and keep the copy of the score on the node itself up to date.
+/// Everything stored about a niche. Only reads, so looking at a niche can't fail for want of disk space.
 pub fn evaluation(conn: &Connection, node_id: &str) -> Result<Evaluation, String> {
     let results = get_results(conn, node_id)?;
     let accepted_steps = conn
         .query_row("SELECT COUNT(*) FROM step_results WHERE node_id = ?1 AND accepted = 1", [node_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
     let (fit_score, fit_basis) = fit_score(&results, accepted_steps);
+    Ok(Evaluation { results, fit_score, fit_basis, accepted_steps })
+}
+
+/// Brings the copy of the score on the niche up to date.
+fn copy_score(conn: &Connection, node_id: &str) -> Result<Evaluation, String> {
+    let e = evaluation(conn, node_id)?;
     conn.execute(
         "UPDATE nodes SET fit_score = ?1, fit_basis = ?2 WHERE id = ?3",
-        rusqlite::params![fit_score, fit_basis, node_id],
+        rusqlite::params![e.fit_score, e.fit_basis, node_id],
     )
     .map_err(|e| e.to_string())?;
-    Ok(Evaluation { results, fit_score, fit_basis, accepted_steps })
+    Ok(e)
 }
 
 /// Work out every stored score again, because an update may have changed the weights.
@@ -253,7 +259,7 @@ pub fn refresh_scores(conn: &Connection) -> Result<(), String> {
         .prepare("SELECT node_id FROM framework_results UNION SELECT node_id FROM step_results")
         .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
         .map_err(|e| e.to_string())?;
-    ids.iter().try_for_each(|id| evaluation(conn, id).map(|_| ()))
+    ids.iter().try_for_each(|id| copy_score(conn, id).map(|_| ()))
 }
 
 pub fn save_result(
@@ -264,7 +270,9 @@ pub fn save_result(
     model: &str,
 ) -> Result<Evaluation, String> {
     let score = score(framework, data)?;
-    conn.execute(
+    // With the copy of the score, or not at all: a save that reports a failure must not have saved anything.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "INSERT INTO framework_results (node_id, framework, score, data, model, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(node_id, framework) DO UPDATE SET
@@ -272,7 +280,9 @@ pub fn save_result(
         rusqlite::params![node_id, framework, score, data.to_string(), model, db::now()],
     )
     .map_err(|e| e.to_string())?;
-    evaluation(conn, node_id)
+    let evaluation = copy_score(&tx, node_id)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(evaluation)
 }
 
 pub fn founder(conn: &Connection) -> Result<Option<Value>, String> {
@@ -312,7 +322,8 @@ pub fn write_step(
     if !(1..=STEP_COUNT).contains(&step) {
         return Err(format!("There is no step {step}"));
     }
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "INSERT INTO step_results (node_id, step, notes, content, accepted, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(node_id, step) DO UPDATE SET
@@ -320,7 +331,8 @@ pub fn write_step(
         rusqlite::params![node_id, step, notes, content, accepted && !content.trim().is_empty(), db::now()],
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    copy_score(&tx, node_id)?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Everything decided about a niche as markdown, for the export. Empty if nothing was done yet.

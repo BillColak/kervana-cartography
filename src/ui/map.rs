@@ -267,8 +267,12 @@ impl App {
                         self.marked.insert(id);
                     }
                 }
-                Hit::Card(id) | Hit::Dot(id, _) => self.pick(Some(&id)),
-                Hit::Nothing => self.pick(None),
+                Hit::Card(id) | Hit::Dot(id, _) => {
+                    self.pick(Some(&id));
+                }
+                Hit::Nothing => {
+                    self.pick(None);
+                }
             }
         }
         if let Some(at) = at.filter(|_| response.double_clicked())
@@ -281,10 +285,10 @@ impl App {
                 Hit::Card(id) | Hit::Dot(id, _) | Hit::Fold(id) => Some(id),
                 Hit::Nothing => None,
             };
-            if id.is_some() {
-                self.pick(id.as_deref());
+            // Without its niche selected the menu would work on another one.
+            if id.is_none() || self.pick(id.as_deref()) {
+                self.menu = (id, at);
             }
-            self.menu = (id, at);
         }
 
         if response.drag_started() {
@@ -294,8 +298,8 @@ impl App {
                 _ if space || !response.drag_started_by(PointerButton::Primary) => Drag::Pan,
                 Hit::Dot(id, right) => Drag::Link(id, right),
                 Hit::Card(id) | Hit::Fold(id) => {
-                    if !self.marked.contains(&id) {
-                        self.pick(Some(&id));
+                    if !self.marked.contains(&id) && !self.pick(Some(&id)) {
+                        return;
                     }
                     // A folded niche takes its hidden branch along.
                     let moves = |n: &&MarketNode| {

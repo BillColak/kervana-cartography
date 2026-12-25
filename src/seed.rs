@@ -16,7 +16,9 @@ pub fn untouched(conn: &Connection) -> Result<bool, String> {
     db::init_tables(&fresh).and_then(|_| seed_database(&fresh)).map_err(text)?;
     let starter = db::get_all_nodes(&fresh)?;
     let same = |n: &db::MarketNode| {
-        let known = starter.iter().any(|s| (&s.id, &s.label, &s.markdown) == (&n.id, &n.label, &n.markdown));
+        let known = starter
+            .iter()
+            .any(|s| (&s.id, &s.label, &s.markdown, &s.parent_id) == (&n.id, &n.label, &n.markdown, &n.parent_id));
         known && n.updated_at == n.created_at
     };
     Ok(!work && db::get_all_nodes(conn)?.iter().all(same))
@@ -31,7 +33,7 @@ pub fn seed_database(conn: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
 
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = db::born();
 
     // Root node
     conn.execute(
