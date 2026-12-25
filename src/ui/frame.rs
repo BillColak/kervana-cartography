@@ -18,12 +18,13 @@ fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false))
 }
 
-/// The top bar moves the window. Call it before anything else in the bar, so buttons and fields there stay on top.
+/// The top bar moves the window. Not `click_and_drag()`: that also takes the keyboard's focus, with nothing to show.
+/// Call it before anything else in the bar, so buttons and fields there stay on top.
 pub fn move_by(ui: &Ui) {
     let ctx = ui.ctx();
     let window = ctx.content_rect();
     let bar = Rect::from_min_size(window.min, vec2(window.width(), BAR));
-    let response = ui.interact(bar, Id::new("move window").with(ui.layer_id()), Sense::click_and_drag());
+    let response = ui.interact(bar, Id::new("move window").with(ui.layer_id()), Sense::CLICK | Sense::DRAG);
     if response.double_clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ctx)));
     } else if response.drag_started_by(egui::PointerButton::Primary) {
@@ -51,7 +52,7 @@ pub fn show(ctx: &egui::Context, alone: bool) {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
             let p = Palette::of(ui.visuals());
             let on = response.hovered() || response.has_focus();
-            let mut color = if on { p.text } else { p.muted };
+            let mut color = if on || alone { p.text } else { p.muted };
             if on {
                 let red = Color32::from_rgb(0xC4, 0x2B, 0x1C);
                 let mut fill = if i == 2 { red } else { p.text.gamma_multiply(0.09) };
@@ -120,7 +121,7 @@ fn edges(ctx: &egui::Context, w: Rect) {
         ("sw", SouthWest, CursorIcon::ResizeNeSw, at(l, b - CORNER, l + CORNER, b)),
     ] {
         let area = egui::Area::new(Id::new(("window edge", name))).order(Order::Debug).constrain(false);
-        let response = area.fixed_pos(rect.min).show(ctx, |ui| ui.allocate_rect(rect, Sense::drag())).inner;
+        let response = area.fixed_pos(rect.min).show(ctx, |ui| ui.allocate_rect(rect, Sense::DRAG)).inner;
         if response.on_hover_cursor(cursor).is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
         }
