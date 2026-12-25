@@ -158,12 +158,15 @@ export function AppSidebar() {
               "w-1.5 h-1.5 rounded-full flex-shrink-0",
               statusIndicators[node.researchStatus],
             )}
+            role="img"
+            aria-label={statusLabels[node.researchStatus]}
             title={statusLabels[node.researchStatus]}
           />
 
           {/* Label — clickable */}
           <button
             type="button"
+            title={node.label}
             className="truncate flex-1 text-left bg-transparent border-none p-0 cursor-pointer"
             onClick={() => selectNode(node.id)}
             onDoubleClick={() => handleEditNode(node.id)}
@@ -211,7 +214,7 @@ export function AppSidebar() {
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => handleEditNode(node.id)}>Edit</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => handleAddChild(node.id)}>
-                  Add Child
+                  Add a niche under it
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -248,6 +251,7 @@ export function AppSidebar() {
               className="h-6 px-2 text-xs"
               onClick={expandAll}
               title="Expand all"
+              aria-label="Expand all"
             >
               +
             </Button>
@@ -257,6 +261,7 @@ export function AppSidebar() {
               className="h-6 px-2 text-xs"
               onClick={collapseAll}
               title="Collapse all"
+              aria-label="Collapse all"
             >
               −
             </Button>
@@ -276,7 +281,7 @@ export function AppSidebar() {
 
         {/* Stats */}
         <div className="flex items-center gap-3 mt-2 text-xs text-gray-500 dark:text-gray-400">
-          <span>{totalNodes} nodes</span>
+          <span>{totalNodes} niches</span>
           <span>
             {completedNodes}/{totalNodes} researched
           </span>

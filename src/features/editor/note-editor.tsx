@@ -24,7 +24,7 @@ export function NoteEditor() {
   if (!node) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground">
-        Select a node to edit
+        Select a niche to edit
       </div>
     );
   }
@@ -34,7 +34,7 @@ export function NoteEditor() {
 
 function NodeForm({ node }: { node: MarketNodeData }) {
   const { nodes, selectNode } = useStore();
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<"saved" | "saving" | "failed">("saved");
   const [dragScore, setDragScore] = useState<number | null>(null);
   const score = dragScore ?? node.validationScore ?? null;
   const path = pathTo(nodes, node.id);
@@ -166,17 +166,23 @@ function NodeForm({ node }: { node: MarketNodeData }) {
         <div className="min-h-[300px]">
           <PlateEditor
             initialMarkdown={node.markdown}
-            onDirty={() => setSaving(true)}
-            onSave={(markdown) => {
-              saveNode(node.id, { markdown }).then(() => setSaving(false));
-            }}
+            onDirty={() => setSaving("saving")}
+            onSave={async (markdown) =>
+              setSaving((await saveNode(node.id, { markdown })) ? "saved" : "failed")
+            }
           />
         </div>
         <NoteLinks node={node} />
       </div>
 
       <div className="flex items-center gap-3 px-4 py-2 text-xs text-muted-foreground border-t">
-        <span>{saving ? "Saving..." : "All changes saved"}</span>
+        {saving === "failed" ? (
+          <span role="alert" className="font-medium text-red-600 dark:text-red-400">
+            Note not saved. Change something to try again.
+          </span>
+        ) : (
+          <span>{saving === "saving" ? "Saving..." : "Note saved"}</span>
+        )}
         <span>{countWords(node.markdown)} words</span>
       </div>
     </div>

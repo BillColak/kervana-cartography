@@ -8,17 +8,40 @@ export function splitFrontmatter(markdown: string): [frontmatter: string, body: 
 }
 
 /**
- * Undo what the markdown writer adds: escaped brackets around [[wiki links]], and an invisible
- * character for every empty line, which would make an empty note look written.
+ * Undo what the markdown writer adds: backslashes in Obsidian syntax ([[links]], callouts,
+ * footnotes, tasks, #tags) and inside words, codes for spaces at the ends of a line, and an
+ * invisible character for every empty line, which would make an empty note look written.
  */
 export function tidyMarkdown(markdown: string): string {
   const visible = markdown.replace(/\u200b/g, "");
   if (!visible.trim()) return "";
-  return visible.replace(
-    /\\?\[\\?\[([^\[\]\n]+?)\\?\]\\?\]/g,
-    (_, inner: string) => `[[${inner.replace(/\\([^A-Za-z0-9\s])/g, "$1")}]]`,
-  );
+  return visible
+    .replace(
+      /\\?\[\\?\[([^\[\]\n]+?)\\?\]\\?\]/g,
+      (_, inner: string) => `[[${inner.replace(/\\([^A-Za-z0-9\s])/g, "$1")}]]`,
+    )
+    .replace(/\\\[\^/g, "[^")
+    .replace(/^((?:> ?)+)\\\[!/gm, "$1[!")
+    .replace(/^([\s>]*(?:[*+-]|\d+[.)]) +)\\\[([ xX])\]/gm, "$1[$2]")
+    .replace(/^([\s>]*)\\#(?=[^\s#])/gm, "$1#")
+    .replace(/(?<=[A-Za-z0-9])\\_(?=[A-Za-z0-9])/g, "_")
+    .replace(/\\&(?!#?[A-Za-z0-9]+;)/g, "&")
+    .replace(/^&#x20;|&#x20;$/gm, "");
 }
+
+/** Text without the parts the editor may write differently: spacing, bullets, emphasis marks. */
+const essence = (markdown: string) =>
+  markdown
+    .replace(/\\(?=[*_~\[\]\n])/g, "")
+    .split("\n")
+    // Column alignment in a table gets lost, which is no reason to give up on the rich editor.
+    .map((line) => (/^[\s|:-]+$/.test(line) ? line.replace(/:/g, "") : line))
+    .map((line) => line.replace(/[\s*_+-]/g, ""))
+    .filter(Boolean)
+    .join("\n");
+
+/** Whether text that went through the editor still says the same thing. */
+export const sameContent = (before: string, after: string) => essence(before) === essence(after);
 
 /** Names a note links to: [[folder/Name#heading|shown text]] gives "Name". */
 export function wikiLinks(markdown: string): string[] {

@@ -58,6 +58,24 @@ fn competition_level(intensity: f64) -> &'static str {
     }
 }
 
+/// Score and competition level as they are stored on the node.
+fn findings(r: &ValidateResponse) -> (f64, &'static str) {
+    let v = &r.validation;
+    (v.final_score.clamp(0.0, 100.0).round(), competition_level(v.competition_intensity))
+}
+
+fn last_validation(conn: &Connection, node_id: &str) -> Option<(f64, &'static str)> {
+    let json: String = conn
+        .query_row(
+            "SELECT result_json FROM research_jobs WHERE node_id = ?1 AND job_type = 'VALIDATE' AND status = 'COMPLETED'
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            [node_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&json).ok().map(|r| findings(&r))
+}
+
 /// Check the answer has the right shape and copy its findings onto the node.
 /// Returns the cleaned JSON. Suggested sub-niches are only stored; the user picks which to add.
 fn apply_result(conn: &Connection, node_id: &str, job_type: &str, text: &str) -> Result<String, String> {
@@ -83,10 +101,14 @@ fn apply_result(conn: &Connection, node_id: &str, job_type: &str, text: &str) ->
         }
         _ => {
             let result: ValidateResponse = typed(value)?;
-            let v = &result.validation;
+            // A value that isn't the one the last run put there was set by hand, so it stays.
+            let last = last_validation(conn, node_id);
+            let (score, competition) = findings(&result);
+            let keep_score = node.validation_score.is_some() && node.validation_score != last.map(|l| l.0);
+            let keep_competition = node.competition.is_some() && node.competition.as_deref() != last.map(|l| l.1);
             db::update_node(conn, node_id, &UpdateNodeInput {
-                validation_score: Some(v.final_score.clamp(0.0, 100.0).round()),
-                competition: Some(competition_level(v.competition_intensity).into()),
+                validation_score: (!keep_score).then_some(score),
+                competition: (!keep_competition).then(|| competition.into()),
                 research_status: Some("complete".into()),
                 ..Default::default()
             })?;
@@ -130,8 +152,7 @@ pub async fn start_research(node_id: String, job_type: String, state: State<'_, 
         let conn = state.db.lock().unwrap();
         build_prompts(&conn, &db::get_node(&conn, &node_id)?, &job_type)?
     };
-    // Skip the cache: running it again means the user wants a different answer.
-    let reply = service::chat(&system, &user, true, true, &state.db).await?;
+    let reply = service::chat(&system, &user, true).await?;
     let conn = state.db.lock().unwrap();
     let result = apply_result(&conn, &node_id, &job_type, &reply.text)?;
     save_job(&conn, &node_id, &job_type, &result)
@@ -177,6 +198,14 @@ mod tests {
         assert_eq!(node.validation_score, Some(72.0));
         assert_eq!(node.competition.as_deref(), Some("high"));
         assert_eq!(node.research_status, "complete");
+
+        // Running it again replaces its own numbers, but not one the user set.
+        save_job(&conn, "health", "VALIDATE", &apply_result(&conn, "health", "VALIDATE", v).unwrap()).unwrap();
+        let by_hand = UpdateNodeInput { competition: Some("low".into()), ..Default::default() };
+        db::update_node(&conn, "health", &by_hand).unwrap();
+        apply_result(&conn, "health", "VALIDATE", &v.replace("71.6", "40")).unwrap();
+        let node = db::get_node(&conn, "health").unwrap();
+        assert_eq!((node.validation_score, node.competition.as_deref()), (Some(40.0), Some("low")));
     }
 
     #[test]

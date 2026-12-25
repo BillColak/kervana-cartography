@@ -22,11 +22,12 @@ pub struct AppState {
 /// Open the database in the app's data folder. KERVANA_DB points it at another file for testing.
 fn init_database(data_dir: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
     let path = match std::env::var_os("KERVANA_DB") {
-        Some(p) => p.into(),
+        Some(p) => std::path::PathBuf::from(p),
         None => {
             std::fs::create_dir_all(data_dir)?;
             let path = data_dir.join("kervana.db");
-            // It used to live wherever the app was started from. Copy, so the old one stays as a backup.
+            // It used to live wherever the app was started from, so it is only found when started from there
+            // again. Copy, so the old one stays as a backup.
             let legacy = Path::new("kervana.db");
             if !path.exists() && legacy.exists() {
                 std::fs::copy(legacy, &path)?;
@@ -34,9 +35,11 @@ fn init_database(data_dir: &Path) -> Result<Connection, Box<dyn std::error::Erro
             path
         }
     };
+    println!("Database: {}", path.display());
     let conn = Connection::open(path)?;
     db::init_tables(&conn)?;
     seed::seed_database(&conn)?;
+    evaluate::refresh_scores(&conn)?;
     Ok(conn)
 }
 
@@ -202,7 +205,6 @@ fn main() {
     dotenvy::dotenv().ok();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             // The installed app has no project folder, so its keys go next to the database.

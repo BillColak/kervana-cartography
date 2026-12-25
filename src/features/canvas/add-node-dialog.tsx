@@ -75,12 +75,12 @@ export function AddNodeDialog({ open, onOpenChange, parentId }: AddNodeDialogPro
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
-            {parentNode ? `Add Child to ${parentNode.label}` : "Add New Node"}
+            {parentNode ? `Add a niche under ${parentNode.label}` : "Add a niche"}
           </DialogTitle>
           <DialogDescription>
             {parentNode
               ? `Create a new ${childLevel} node under ${parentNode.label}`
-              : "Create a new root node"}
+              : "It starts a tree of its own."}
           </DialogDescription>
         </DialogHeader>
 
@@ -91,7 +91,7 @@ export function AddNodeDialog({ open, onOpenChange, parentId }: AddNodeDialogPro
               id="label"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder="Enter node label"
+              placeholder="Name"
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   handleCreate();

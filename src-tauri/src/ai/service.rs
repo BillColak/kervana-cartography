@@ -1,6 +1,4 @@
-use rusqlite::Connection;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -85,8 +83,8 @@ impl Provider {
         }
     }
 
-    async fn chat(&self, system: &str, user: &str, json: bool) -> Result<(String, Option<u64>), ChatError> {
-        let (text, stop, tokens) = match self.name {
+    async fn chat(&self, system: &str, user: &str, json: bool) -> Result<String, ChatError> {
+        let (text, stop) = match self.name {
             "claude" => {
                 let body = self
                     .send(
@@ -102,9 +100,7 @@ impl Provider {
                             })),
                     )
                     .await?;
-                let usage = &body["usage"];
-                let tokens = usage["input_tokens"].as_u64().zip(usage["output_tokens"].as_u64()).map(|(i, o)| i + o);
-                (join_text(&body["content"]), body["stop_reason"].clone(), tokens)
+                (join_text(&body["content"]), body["stop_reason"].clone())
             }
             "gemini" => {
                 let mut config = json!({ "maxOutputTokens": MAX_TOKENS });
@@ -123,11 +119,7 @@ impl Provider {
                     })))
                     .await?;
                 let candidate = &body["candidates"][0];
-                (
-                    join_text(&candidate["content"]["parts"]),
-                    candidate["finishReason"].clone(),
-                    body["usageMetadata"]["totalTokenCount"].as_u64(),
-                )
+                (join_text(&candidate["content"]["parts"]), candidate["finishReason"].clone())
             }
             _ => {
                 let base = env_var("OPENAI_API_BASE").unwrap_or_else(|| "https://api.openai.com".into());
@@ -148,7 +140,6 @@ impl Provider {
                 (
                     choice["message"]["content"].as_str().unwrap_or_default().to_string(),
                     choice["finish_reason"].clone(),
-                    body["usage"]["total_tokens"].as_u64(),
                 )
             }
         };
@@ -160,7 +151,7 @@ impl Provider {
         if text.trim().is_empty() {
             return Err(ChatError::Other(format!("{} gave no answer (reason: {}).", self.name, stop)));
         }
-        Ok((text, tokens))
+        Ok(text)
     }
 }
 
@@ -182,46 +173,13 @@ pub fn parse_json(text: &str) -> Result<Value, String> {
         .map_err(|e| format!("The AI did not return readable data ({e}). Try again."))
 }
 
-// ─── Cache ───
-
-fn cache_key(system: &str, user: &str, model: &str) -> String {
-    let mut hasher = Sha256::new();
-    for part in [system, user, model] {
-        hasher.update(part.as_bytes());
-        hasher.update([0]);
-    }
-    format!("{:x}", hasher.finalize())
-}
-
-fn check_cache(db: &Connection, hash: &str) -> Option<String> {
-    db.query_row("SELECT response FROM llm_cache WHERE hash = ?1", [hash], |row| row.get(0)).ok()
-}
-
-fn store_cache(db: &Connection, hash: &str, prompt_hash: &str, response: &str, model: &str, tokens: Option<u64>) {
-    let _ = db.execute(
-        "INSERT OR REPLACE INTO llm_cache (hash, prompt_hash, response, model, tokens_used, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![hash, prompt_hash, response, model, tokens.map(|t| t as i64), crate::db::now()],
-    );
-}
-
-/// Ask the first provider whose key works. `fresh` skips reading the cache.
-pub async fn chat(system: &str, user: &str, json: bool, fresh: bool, db: &Mutex<Connection>) -> Result<Reply, String> {
+/// Ask the first provider whose key works.
+pub async fn chat(system: &str, user: &str, json: bool) -> Result<Reply, String> {
     let mut last_error =
         "No working AI key. Set ANTHROPIC_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY in the .env file and restart.".to_string();
     for p in providers() {
-        let hash = cache_key(system, user, &p.model);
-        if !fresh {
-            if let Some(text) = check_cache(&db.lock().unwrap(), &hash) {
-                return Ok(Reply { text, model: p.model });
-            }
-        }
         match p.chat(system, user, json).await {
-            Ok((text, tokens)) => {
-                let prompt_hash = cache_key(system, user, "");
-                store_cache(&db.lock().unwrap(), &hash, &prompt_hash, &text, &p.model, tokens);
-                return Ok(Reply { text, model: p.model });
-            }
+            Ok(text) => return Ok(Reply { text, model: p.model }),
             // A dead key shouldn't block the next provider's working one.
             Err(ChatError::BadKey(e)) => {
                 REFUSED.lock().unwrap().push(p.name);
@@ -261,17 +219,5 @@ mod tests {
         let parts = json!([{ "text": "hmm", "thought": true }, { "type": "thinking", "thinking": "x" }, { "text": "ok" }]);
         assert_eq!(join_text(&parts), "ok");
         assert_eq!(join_text(&Value::Null), "");
-    }
-
-    #[test]
-    fn cache_round_trip() {
-        let conn = Connection::open_in_memory().unwrap();
-        crate::db::init_tables(&conn).unwrap();
-        let hash = cache_key("sys", "user", "model");
-        assert_ne!(hash, cache_key("sysu", "ser", "model"));
-        assert!(check_cache(&conn, &hash).is_none());
-        store_cache(&conn, &hash, "p", "old", "m", Some(1));
-        store_cache(&conn, &hash, "p", "new", "m", None);
-        assert_eq!(check_cache(&conn, &hash).as_deref(), Some("new"));
     }
 }

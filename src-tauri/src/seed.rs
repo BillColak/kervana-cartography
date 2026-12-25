@@ -1,10 +1,12 @@
 use rusqlite::Connection;
 
 pub fn seed_database(conn: &Connection) -> rusqlite::Result<()> {
-    // Check if already seeded
+    // Only a new database gets the starter map. Someone who deleted every niche wants an empty one.
+    let seeded: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM nodes", [], |row| row.get(0))?;
-    if count > 0 {
-        return Ok(()); // Already seeded
+    conn.execute_batch("PRAGMA user_version = 1")?;
+    if seeded > 0 || count > 0 {
+        return Ok(());
     }
 
     let now = chrono::Utc::now().timestamp_millis();

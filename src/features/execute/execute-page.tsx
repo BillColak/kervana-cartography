@@ -39,6 +39,8 @@ function Plan({ node }: { node: MarketNodeData }) {
   const pushError = useErrorStore((s) => s.pushError);
   const [saved, setSaved] = useState<Steps | null>(null);
   const [current, setCurrent] = useState(1);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
 
   useEffect(() => {
     let live = true;
@@ -59,12 +61,22 @@ function Plan({ node }: { node: MarketNodeData }) {
 
   const save = useCallback(
     async (step: StepResult) => {
-      setSaved((prev) => new Map(prev).set(step.step, { ...step, updatedAt: Date.now() }));
+      const before = savedRef.current?.get(step.step);
+      const show = (s: StepResult) => setSaved((prev) => new Map(prev).set(s.step, s));
+      show({ ...step, updatedAt: Date.now() });
       const { updatedAt: _, ...rest } = step;
       try {
         setEvaluation(node.id, await saveStep(node.id, rest));
+        return true;
       } catch (err) {
+        // The text stays on screen to try again, but nothing counts as accepted that isn't stored.
+        show({
+          ...step,
+          accepted: before?.accepted ?? false,
+          updatedAt: before?.updatedAt ?? step.updatedAt,
+        });
         pushError(String(err), "Step not saved");
+        return false;
       }
     },
     [node.id, setEvaluation, pushError],
@@ -155,7 +167,7 @@ function StepForm({
   def: (typeof steps)[number];
   step: StepResult;
   changed: number[];
-  onSave: (step: StepResult) => Promise<void>;
+  onSave: (step: StepResult) => Promise<boolean>;
   onNext: () => void;
 }) {
   const pushError = useErrorStore((s) => s.pushError);
@@ -170,9 +182,15 @@ function StepForm({
   const latest = useRef(step);
   const notesRef = useRef(notes);
   const save = (patch: Partial<StepResult>) => {
-    latest.current = { ...latest.current, notes: notesRef.current, ...patch };
-    return onSave(latest.current);
+    const next = { ...latest.current, notes: notesRef.current, ...patch };
+    // An edit doesn't answer "does this still hold?", so a flagged step has to be accepted again.
+    if (changed.length > 0 && !patch.accepted) next.accepted = false;
+    if (!next.content.trim()) next.accepted = false;
+    latest.current = next;
+    return onSave(next);
   };
+  /** Saves what was typed in the last half second. */
+  const flush = useRef(() => {});
   const saveRef = useRef(save);
   saveRef.current = save;
   useEffect(
@@ -194,6 +212,7 @@ function StepForm({
     try {
       const text = await draftStep(nodeId, def.step, notesRef.current);
       // Never write over text that is already there; offer it instead.
+      flush.current();
       if (latest.current.content.trim()) setDraft(text);
       else replaceWith(text);
     } catch (err) {
@@ -265,7 +284,10 @@ function StepForm({
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => replaceWith(`${latest.current.content.trimEnd()}\n\n${draft}`)}
+                onClick={() => {
+                  flush.current();
+                  replaceWith(`${latest.current.content.trimEnd()}\n\n${draft}`);
+                }}
               >
                 Add below mine
               </Button>
@@ -282,6 +304,7 @@ function StepForm({
         <section aria-label="Your plan" className="min-h-60 rounded-lg border">
           <PlateEditor
             key={version}
+            flushRef={flush}
             initialMarkdown={step.content}
             placeholder="Write this step, or start from an AI draft..."
             // An editor that was just replaced must not save its old text over the new one.
@@ -310,8 +333,8 @@ function StepForm({
             <Button
               disabled={!step.content.trim()}
               onClick={async () => {
-                await save({ accepted: true });
-                onNext();
+                flush.current();
+                if (await save({ accepted: true })) onNext();
               }}
             >
               {changed.length > 0 ? "Accept again" : "Accept"} and continue

@@ -15,5 +15,5 @@ sources: [src-tauri/src/evaluate.rs, src/data/steps.json, src/features/execute/e
 - A draft lands in the editor only when the step is empty. Otherwise it is offered next to the user's own text.
 - What the user writes under "What you already know" wins over the AI's guesses.
 - An empty step can't be accepted. The backend checks this as well.
-- When an accepted step changes, later accepted steps show "check" until they are accepted again. Nothing is rewritten
-  automatically.
+- When an accepted step changes, later accepted steps show "check". Editing such a step reopens it, so it has to be accepted again.
+  Nothing is rewritten automatically.

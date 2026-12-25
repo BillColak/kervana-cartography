@@ -25,6 +25,8 @@ sources: [src/features/canvas/market-canvas.tsx, src/features/canvas/auto-layout
 - `PlateEditor` loads text once. To load other text, give it a new `key`.
 - It saves half a second after typing stops, and when it closes.
 - The editor reports changes of its own while opening. They are compared with the opening text and ignored.
-- `tidyMarkdown` undoes two habits of the markdown writer: escaped `[[wiki links]]`, and an invisible character for each
-  empty line, which made empty steps count as written.
-- Markdown the editor can't read is shown as plain text and can't be edited, so nothing gets lost.
+- `tidyMarkdown` undoes habits of the markdown writer: backslashes in `[[wiki links]]`, callouts, tasks, footnotes and
+  `#tags`, and an invisible character for each empty line, which made empty steps count as written.
+- Before a note opens, it goes through the editor and back. If the result says something else (HTML, some footnotes and
+  reference links), the note opens as plain text instead. Otherwise the first keystroke would save the damaged version.
+- A save that fails says so below the note, and stays there until the next save works.

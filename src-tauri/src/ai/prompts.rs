@@ -20,7 +20,8 @@ Guidelines:
 - Pain points should reflect real frustrations people have
 - Audiences should be concrete demographics or psychographics
 - Competition level should reflect how saturated the niche is
-- Keywords should be terms people actually search for"#
+- Keywords should be terms people are likely to search for
+- You have no web access, so these are estimates. Never claim a source, a study or a search volume"#
         .to_string()
 }
 
@@ -112,7 +113,8 @@ Scoring guidelines:
 - pain_severity: How painful is the problem? (higher = more urgent need)
 - monetization_potential: Can you realistically charge for a solution? (higher = easier to monetize)
 - final_score: Overall viability 0-100 considering all factors
-- A good niche has high depth, low-medium competition, high pain, and high monetization potential"#
+- A good niche has high depth, low-medium competition, high pain, and high monetization potential
+- You have no web access, so these are estimates. Say in the summary what they rest on, and never claim a source or a study"#
         .to_string()
 }
 

@@ -32,7 +32,7 @@
   {
     "id": "jtbd",
     "name": "Jobs to Be Done",
-    "weight": 10,
+    "weight": 15,
     "question": "Which jobs are people badly served on today?"
   },
   {
@@ -50,7 +50,7 @@
   {
     "id": "lean-canvas",
     "name": "Lean Canvas",
-    "weight": 5,
+    "weight": 0,
     "question": "Does the whole business fit on one page?"
   }
 ]

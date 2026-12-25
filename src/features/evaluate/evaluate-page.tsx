@@ -2,7 +2,7 @@ import type { FrameworkId } from "@/actions/evaluate";
 import { Button } from "@/components/ui/button";
 import frameworks from "@/data/frameworks.json";
 import { useEvaluateStore } from "@/lib/evaluate-store";
-import { scoreBand } from "@/lib/score";
+import { SCORED_COUNT, scoreBand } from "@/lib/score";
 import { useStore } from "@/lib/store";
 import { pathTo } from "@/lib/tree";
 import { cn } from "@/lib/utils";
@@ -12,9 +12,6 @@ import { useEffect, useRef, useState } from "react";
 import { FounderDialog } from "./founder-dialog";
 import { FrameworkView } from "./framework-view";
 import { NicheTable } from "./niche-table";
-
-/** The 24 Steps count as the tenth framework once they are all accepted. */
-const FRAMEWORK_COUNT = frameworks.length + 1;
 
 export function EvaluatePage() {
   const node = useStore((s) => s.nodes.find((n) => n.id === s.selectedNodeId));
@@ -58,6 +55,8 @@ function NicheEvaluation({
   const { evaluations, running, load, run, edit } = useEvaluateStore();
   const [openId, setOpenId] = useState<FrameworkId>("swot");
   const [runningAll, setRunningAll] = useState(false);
+  /** Goes up when an edit is refused, which puts the stored values back on screen. */
+  const [refused, setRefused] = useState(0);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -72,9 +71,9 @@ function NicheEvaluation({
   const results = new Map(evaluation?.results.map((r) => [r.framework as string, r]));
   const isRunning = (id: string) => running.includes(`${node.id}/${id}`);
   const missing = frameworks.filter((f) => !results.has(f.id));
-  const done = results.size + (evaluation?.acceptedSteps === 24 ? 1 : 0);
   const fit = evaluation?.fitScore ?? null;
-  const band = fit === null ? null : scoreBand(fit);
+  const basis = evaluation?.fitBasis ?? 0;
+  const band = fit === null ? null : scoreBand(fit, basis);
   const open = frameworks.find((f) => f.id === openId) ?? frameworks[0];
   const result = results.get(open.id);
 
@@ -147,7 +146,7 @@ function NicheEvaluation({
             <div className={cn("h-full rounded", band?.bar)} style={{ width: `${fit ?? 0}%` }} />
           </div>
           <div className="mt-2 text-xs text-muted-foreground">
-            From {done} of {FRAMEWORK_COUNT} frameworks. AI estimates, not checked facts.
+            From {basis} of {SCORED_COUNT} frameworks. AI estimates, not checked facts.
           </div>
         </div>
       </header>
@@ -170,7 +169,11 @@ function NicheEvaluation({
                 <Loader2 className="w-4 h-4 animate-spin" aria-label="Running" />
               ) : (
                 <span className="tabular-nums text-muted-foreground">
-                  {results.get(f.id)?.score ?? "–"}
+                  {f.weight > 0
+                    ? (results.get(f.id)?.score ?? "–")
+                    : results.has(f.id)
+                      ? "Done"
+                      : "–"}
                 </span>
               )}
             </button>
@@ -192,10 +195,15 @@ function NicheEvaluation({
             <div className="flex-1">
               <h2 className="text-lg font-semibold">{open.name}</h2>
               <p className="text-sm text-muted-foreground">
-                {open.question} Counts for {open.weight}% of the fit score.
+                {open.question}{" "}
+                {open.weight > 0
+                  ? `Counts for ${open.weight}% of the fit score.`
+                  : "A worksheet, so it doesn't count towards the fit score."}
               </p>
             </div>
-            {result && <div className="text-2xl font-semibold tabular-nums">{result.score}</div>}
+            {result && open.weight > 0 && (
+              <div className="text-2xl font-semibold tabular-nums">{result.score}</div>
+            )}
             <Button
               size="sm"
               variant={result ? "outline" : "default"}
@@ -218,15 +226,22 @@ function NicheEvaluation({
           {result ? (
             <>
               <p className="text-sm">{result.data.summary}</p>
-              <FrameworkView
-                framework={open.id as FrameworkId}
-                data={result.data}
-                onChange={(data) => edit(node.id, open.id as FrameworkId, data)}
-              />
+              {/* The new answer would replace whatever is changed while it runs. */}
+              <fieldset disabled={isRunning(open.id)} className="min-w-0 disabled:opacity-60">
+                <FrameworkView
+                  key={refused}
+                  framework={open.id as FrameworkId}
+                  data={result.data}
+                  onChange={async (data) => {
+                    if (!(await edit(node.id, open.id as FrameworkId, data)))
+                      setRefused((n) => n + 1);
+                  }}
+                />
+              </fieldset>
               <p className="text-xs text-muted-foreground">
                 {result.model === "edited" ? "Edited by you" : `Written by ${result.model}`} on{" "}
-                {new Date(result.updatedAt).toLocaleDateString()}. Change any number and the score
-                follows.
+                {new Date(result.updatedAt).toLocaleDateString()}.
+                {open.weight > 0 && " Change any number and the score follows."}
               </p>
             </>
           ) : (

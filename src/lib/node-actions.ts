@@ -15,13 +15,18 @@ import type {
 
 const fail = (err: unknown, what: string) => useErrorStore.getState().pushError(String(err), what);
 
-/** Show a change at once and save it. Only the changed fields, so two quick edits can't undo each other. */
-export async function saveNode(id: string, updates: UpdateNodeInput): Promise<void> {
+/**
+ * Show a change at once and save it. Only the changed fields, so two quick edits can't undo each
+ * other. Returns whether it was saved.
+ */
+export async function saveNode(id: string, updates: UpdateNodeInput): Promise<boolean> {
   useStore.getState().updateNode(id, { ...updates });
   try {
     await updateNode(id, { ...updates });
+    return true;
   } catch (err) {
     fail(err, "Not saved");
+    return false;
   }
 }
 

@@ -24,6 +24,8 @@ pub struct MarketNode {
     pub created_at: i64,
     pub updated_at: i64,
     pub fit_score: Option<f64>,
+    /// How many frameworks the fit score rests on.
+    pub fit_basis: i64,
     pub collapsed: bool,
 }
 
@@ -126,7 +128,11 @@ pub fn init_tables(conn: &Connection) -> SqliteResult<()> {
     )?;
 
     // Columns added after the first release.
-    for (name, definition) in [("fit_score", "REAL"), ("collapsed", "INTEGER NOT NULL DEFAULT 0")] {
+    for (name, definition) in [
+        ("fit_score", "REAL"),
+        ("fit_basis", "INTEGER NOT NULL DEFAULT 0"),
+        ("collapsed", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('nodes') WHERE name = ?1)",
             [name],
@@ -195,17 +201,8 @@ pub fn init_tables(conn: &Connection) -> SqliteResult<()> {
         [],
     )?;
 
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS llm_cache (
-            hash TEXT PRIMARY KEY,
-            prompt_hash TEXT NOT NULL,
-            response TEXT NOT NULL,
-            model TEXT NOT NULL,
-            tokens_used INTEGER,
-            created_at INTEGER NOT NULL
-        )",
-        [],
-    )?;
+    // Earlier versions stored every AI answer here and never read one back.
+    conn.execute("DROP TABLE IF EXISTS llm_cache", [])?;
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS node_embeddings (
@@ -220,6 +217,30 @@ pub fn init_tables(conn: &Connection) -> SqliteResult<()> {
         [],
     )?;
 
+    repair_parents(conn)
+}
+
+/// Older versions drew a connection without moving the niche, so the lines on the map and the tree
+/// could disagree. Where only one line leads to a niche, that line is the parent.
+fn repair_parents(conn: &Connection) -> SqliteResult<()> {
+    conn.execute(
+        "DELETE FROM edges WHERE source_id = target_id OR rowid NOT IN
+            (SELECT MIN(rowid) FROM edges GROUP BY source_id, target_id)",
+        [],
+    )?;
+    let wrong: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT e.target_id, e.source_id FROM edges e JOIN nodes n ON n.id = e.target_id
+             WHERE n.parent_id IS NOT e.source_id
+               AND (SELECT COUNT(*) FROM edges o WHERE o.target_id = e.target_id) = 1",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<SqliteResult<_>>()?;
+    for (child, parent) in wrong {
+        if !above(conn, &parent).iter().any(|(id, _)| *id == child) {
+            conn.execute("UPDATE nodes SET parent_id = ?1 WHERE id = ?2", [&parent, &child])?;
+        }
+    }
     Ok(())
 }
 
@@ -245,6 +266,7 @@ fn row_to_node(row: &rusqlite::Row) -> rusqlite::Result<MarketNode> {
         created_at: row.get(17)?,
         updated_at: row.get(18)?,
         fit_score: row.get("fit_score")?,
+        fit_basis: row.get("fit_basis")?,
         collapsed: row.get("collapsed")?,
     })
 }
@@ -514,7 +536,24 @@ mod tests {
         assert!(tables.contains(&"nodes".to_string()));
         assert!(tables.contains(&"edges".to_string()));
         assert!(tables.contains(&"research_jobs".to_string()));
-        assert!(tables.contains(&"llm_cache".to_string()));
+    }
+
+    #[test]
+    fn old_connections_become_the_tree() {
+        let conn = setup_db();
+        seed_test_db(&conn);
+        // What an old version left behind: a drawn line without a parent, and a line drawn twice.
+        conn.execute_batch(
+            "UPDATE nodes SET parent_id = NULL WHERE id = 'health';
+             INSERT INTO edges VALUES ('again', 'root', 'health', '#000');
+             INSERT INTO edges VALUES ('second', 'wealth', 'relationships', '#000');",
+        )
+        .unwrap();
+        init_tables(&conn).unwrap();
+        assert_eq!(get_node(&conn, "health").unwrap().parent_id.as_deref(), Some("root"));
+        // Two different lines: no way to tell which one is meant, so the known parent stays.
+        assert_eq!(get_node(&conn, "relationships").unwrap().parent_id.as_deref(), Some("root"));
+        assert_eq!(get_edges(&conn).unwrap().len(), 4);
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub struct FrameworkResult {
 pub struct Evaluation {
     pub results: Vec<FrameworkResult>,
     pub fit_score: Option<f64>,
+    /// How many frameworks that score rests on.
+    pub fit_basis: i64,
     pub accepted_steps: i64,
 }
 
@@ -191,19 +193,22 @@ pub fn score(framework: &str, d: &Value) -> Result<f64, String> {
 
 /// Weighted average of the frameworks finished so far. The 24 Steps are the tenth framework and
 /// join once every step is accepted, so a half-written plan never drags the score down.
-fn fit_score(results: &[FrameworkResult], accepted_steps: i64) -> Option<f64> {
-    let (mut total, mut weight) = (0.0, 0.0);
+/// Frameworks without a weight are worksheets. Also returns how many were counted.
+fn fit_score(results: &[FrameworkResult], accepted_steps: i64) -> (Option<f64>, i64) {
+    let (mut total, mut weight, mut count) = (0.0, 0.0, 0);
     for r in results {
-        if let Some(def) = FRAMEWORKS.iter().find(|f| f.id == r.framework) {
+        if let Some(def) = FRAMEWORKS.iter().find(|f| f.id == r.framework && f.weight > 0.0) {
             total += def.weight * r.score;
             weight += def.weight;
+            count += 1;
         }
     }
     if accepted_steps >= STEP_COUNT {
         total += STEPS_WEIGHT * 100.0;
         weight += STEPS_WEIGHT;
+        count += 1;
     }
-    (weight > 0.0).then(|| (total / weight).round())
+    ((weight > 0.0).then(|| (total / weight).round()), count)
 }
 
 // ─── Storage ───
@@ -232,10 +237,22 @@ fn evaluation(conn: &Connection, node_id: &str) -> Result<Evaluation, String> {
     let accepted_steps = conn
         .query_row("SELECT COUNT(*) FROM step_results WHERE node_id = ?1 AND accepted = 1", [node_id], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let fit_score = fit_score(&results, accepted_steps);
-    conn.execute("UPDATE nodes SET fit_score = ?1 WHERE id = ?2", rusqlite::params![fit_score, node_id])
+    let (fit_score, fit_basis) = fit_score(&results, accepted_steps);
+    conn.execute(
+        "UPDATE nodes SET fit_score = ?1, fit_basis = ?2 WHERE id = ?3",
+        rusqlite::params![fit_score, fit_basis, node_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Evaluation { results, fit_score, fit_basis, accepted_steps })
+}
+
+/// Work out every stored score again, because an update may have changed the weights.
+pub fn refresh_scores(conn: &Connection) -> Result<(), String> {
+    let ids: Vec<String> = conn
+        .prepare("SELECT node_id FROM framework_results UNION SELECT node_id FROM step_results")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
         .map_err(|e| e.to_string())?;
-    Ok(Evaluation { results, fit_score, accepted_steps })
+    ids.iter().try_for_each(|id| evaluation(conn, id).map(|_| ()))
 }
 
 fn save_result(conn: &Connection, node_id: &str, framework: &str, data: &Value, model: &str) -> Result<Evaluation, String> {
@@ -297,7 +314,10 @@ pub fn report(conn: &Connection, node_id: &str) -> Result<String, String> {
     let mut out = String::new();
     let e = evaluation(conn, node_id)?;
     if let Some(fit) = e.fit_score {
-        out.push_str(&format!("## Evaluation\n\nFounder-market fit: {fit}/100 (AI estimates, not checked facts)\n"));
+        out.push_str(&format!(
+            "## Evaluation\n\nFounder-market fit: {fit}/100 from {} frameworks (AI estimates, not checked facts)\n",
+            e.fit_basis
+        ));
     }
     for def in FRAMEWORKS.iter() {
         if let Some(r) = e.results.iter().find(|r| r.framework == def.id) {
@@ -416,8 +436,7 @@ Return ONLY valid JSON in this shape. \"summary\" is 2-3 plain sentences with th
         shape(&framework)
     );
     let user = niche_context(&state.db.lock().unwrap(), &node_id)?;
-    // Skip the cache: pressing Run again should give a new analysis.
-    let reply = service::chat(&system, &user, true, true, &state.db).await?;
+    let reply = service::chat(&system, &user, true).await?;
     let data = service::parse_json(&reply.text)?;
     let conn = state.db.lock().unwrap();
     save_result(&conn, &node_id, &framework, &data, &reply.model)
@@ -463,7 +482,7 @@ pub fn save_step(
 #[tauri::command]
 pub async fn draft_step(node_id: String, step: i64, notes: String, state: State<'_, AppState>) -> Result<String, String> {
     let (system, user) = step_prompt(&state.db.lock().unwrap(), &node_id, step, &notes)?;
-    Ok(service::chat(&system, &user, false, true, &state.db).await?.text)
+    Ok(service::chat(&system, &user, false).await?.text)
 }
 
 #[cfg(test)]

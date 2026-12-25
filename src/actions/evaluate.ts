@@ -24,6 +24,8 @@ export interface FrameworkResult {
 export interface Evaluation {
   results: FrameworkResult[];
   fitScore: number | null;
+  /** How many frameworks the score rests on. */
+  fitBasis: number;
   acceptedSteps: number;
 }
 

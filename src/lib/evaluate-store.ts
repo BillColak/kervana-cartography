@@ -23,7 +23,8 @@ interface EvaluateState {
   setFounder: (founder: FounderProfile) => void;
   setEvaluation: (nodeId: string, evaluation: Evaluation) => void;
   run: (nodeId: string, framework: FrameworkId) => Promise<boolean>;
-  edit: (nodeId: string, framework: FrameworkId, data: unknown) => Promise<void>;
+  /** Returns whether it was saved. */
+  edit: (nodeId: string, framework: FrameworkId, data: unknown) => Promise<boolean>;
 }
 
 const fail = (err: unknown, what: string) => useErrorStore.getState().pushError(String(err), what);
@@ -50,7 +51,10 @@ export const useEvaluateStore = create<EvaluateState>((set, get) => ({
   setFounder: (founder) => set({ founder }),
   setEvaluation: (nodeId, evaluation) => {
     set((s) => ({ evaluations: { ...s.evaluations, [nodeId]: evaluation } }));
-    useStore.getState().updateNode(nodeId, { fitScore: evaluation.fitScore });
+    useStore.getState().updateNode(nodeId, {
+      fitScore: evaluation.fitScore,
+      fitBasis: evaluation.fitBasis,
+    });
   },
   run: async (nodeId, framework) => {
     const key = `${nodeId}/${framework}`;
@@ -69,8 +73,10 @@ export const useEvaluateStore = create<EvaluateState>((set, get) => ({
   edit: async (nodeId, framework, data) => {
     try {
       get().setEvaluation(nodeId, await saveFramework(nodeId, framework, data));
+      return true;
     } catch (err) {
       fail(err, "Not saved");
+      return false;
     }
   },
 }));

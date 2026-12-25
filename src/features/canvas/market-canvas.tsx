@@ -217,7 +217,7 @@ export function MarketCanvas({
 
           <Panel position="bottom-right" className="!m-3">
             <div className="flex items-center gap-2 text-xs text-muted-foreground bg-card/80 backdrop-blur rounded-lg px-3 py-1.5 border">
-              <span>{storeNodes.length} nodes</span>
+              <span>{storeNodes.length} niches</span>
               {folded.size > 0 && <span>· {folded.size} folded away</span>}
               <span>·</span>
               <button

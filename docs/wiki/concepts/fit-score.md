@@ -19,13 +19,16 @@ sources: [src-tauri/src/evaluate.rs, src/data/frameworks.json, src/lib/score.ts]
 | Porter's Five Forces | 10 | weak forces score high |
 | TAM / SAM / SOM | 10 | obtainable yearly revenue on a log scale, $10k = 0, $10M = 100 |
 | Barriers | 10 | best at 3 out of 10: with no barrier at all, everyone else gets in too |
-| Jobs to Be Done | 10 | importance plus unmet need of the three best jobs |
+| Jobs to Be Done | 15 | importance plus unmet need of the three best jobs |
 | Blue Ocean | 10 | average distance from what the industry offers, 6 points = 100 |
 | BCG | 5 | market growth up to 70, relative share up to 30 |
-| Lean Canvas | 5 | how many of the nine boxes are filled |
+| Lean Canvas | 0 | a worksheet: filled boxes say nothing about whether the niche is good |
 | 24 Steps | 10 | counts as 100 once all 24 are accepted, before that not at all |
 
-Scores of two niches compare fairly only when they rest on the same frameworks. The ranking says so.
+Scores of two niches compare fairly only when they rest on the same frameworks, so the number of frameworks is always shown
+next to the score. With fewer than five, the app says "Too early to tell" instead of strong or weak.
+
+After a change to the weights, `refresh_scores` works out every stored score again when the app starts.
 
 The user can change every rating. The score follows, and the analysis is marked as edited.
 

@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { scoreBand } from "@/lib/score";
+import { SCORED_COUNT, scoreBand } from "@/lib/score";
 import { useStore } from "@/lib/store";
 import { pathTo } from "@/lib/tree";
 import { cn } from "@/lib/utils";
@@ -48,7 +48,7 @@ export function NicheTable({ onEditFounder }: { onEditFounder: () => void }) {
         </thead>
         <tbody className="divide-y">
           {niches.map((n) => {
-            const band = n.fitScore != null ? scoreBand(n.fitScore) : null;
+            const band = n.fitScore != null ? scoreBand(n.fitScore, n.fitBasis ?? 0) : null;
             return (
               <tr key={n.id} className="hover:bg-muted/50">
                 <td className="p-2">
@@ -67,7 +67,16 @@ export function NicheTable({ onEditFounder }: { onEditFounder: () => void }) {
                   </div>
                 </td>
                 <td className={cn("p-2 tabular-nums", band?.text)}>
-                  {band ? `${n.fitScore} ${band.label}` : "–"}
+                  {band ? (
+                    <>
+                      {n.fitScore} {band.label}
+                      <div className="text-xs text-muted-foreground">
+                        {n.fitBasis} of {SCORED_COUNT} frameworks
+                      </div>
+                    </>
+                  ) : (
+                    "–"
+                  )}
                 </td>
                 <td className="p-2 tabular-nums">{n.validationScore ?? "–"}</td>
                 <td className="p-2 capitalize">{n.competition ?? "–"}</td>

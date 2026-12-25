@@ -78,15 +78,15 @@ export function AppToolbar({
     setEmbedding(true);
     try {
       const { errors, lastError } = await embedAllNodes();
-      if (lastError) pushError(`${errors} not embedded. ${lastError}`, "embed");
+      if (lastError) pushError(`${errors} not indexed. ${lastError}`, "index niches");
     } catch (e) {
-      pushError(String(e), "embed");
+      pushError(String(e), "index niches");
     }
     setEmbedding(false);
   };
 
   return (
-    <div className="bg-background border-b px-3 py-2 flex items-center gap-2">
+    <div className="bg-background border-b px-3 py-2 flex flex-wrap items-center gap-2">
       <IconButton label={`${sidebarOpen ? "Hide" : "Show"} sidebar`} onClick={toggleSidebar}>
         {sidebarOpen ? <PanelLeftClose /> : <PanelLeft />}
       </IconButton>
@@ -113,7 +113,7 @@ export function AppToolbar({
         <>
           <Button size="sm" onClick={() => setAddDialogOpen(true)} className="gap-1.5 ml-1">
             <Plus className="w-4 h-4" />
-            Add Node
+            Add niche
           </Button>
           <IconButton label="Fit view" onClick={onFitView}>
             <Maximize2 />
@@ -162,7 +162,7 @@ export function AppToolbar({
       )}
 
       <IconButton
-        label={embedding ? "Embedding..." : "Embed all: lets the AI use related niches as context"}
+        label={embedding ? "Indexing..." : "Index niches, so the AI can use related ones"}
         onClick={embedAll}
         disabled={embedding}
       >
@@ -247,7 +247,7 @@ function SearchBox() {
         value={query}
         onChange={(e) => search(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && search("")}
-        placeholder="Search nodes..."
+        placeholder="Search niches..."
         className="pl-10 h-8"
       />
       {query.trim() !== "" && (

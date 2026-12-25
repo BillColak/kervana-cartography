@@ -65,8 +65,11 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
               <div className="flex items-center gap-1.5 flex-shrink-0">
                 {data.fitScore != null && (
                   <span
-                    className={cn("text-xs font-semibold", scoreBand(data.fitScore).text)}
-                    title={`Founder-market fit: ${data.fitScore}/100, ${scoreBand(data.fitScore).label.toLowerCase()}`}
+                    className={cn(
+                      "text-xs font-semibold",
+                      scoreBand(data.fitScore, data.fitBasis ?? 0).text,
+                    )}
+                    title={`Founder-market fit: ${data.fitScore}/100, ${scoreBand(data.fitScore, data.fitBasis ?? 0).label.toLowerCase()}`}
                   >
                     Fit {data.fitScore}
                   </span>

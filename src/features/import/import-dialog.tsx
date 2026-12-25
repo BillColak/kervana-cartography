@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cleanPath, rememberVaultPath, savedVaultPath } from "@/features/import/vault-path";
 import { useStore } from "@/lib/store";
+import type { MarketNodeData } from "@/types/market";
 import { AlertTriangle, CheckCircle, FileText, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -21,6 +22,10 @@ interface ImportDialogProps {
   onImportComplete: (replaced: boolean) => void;
 }
 
+const STARTERS = ["root", "health", "wealth", "relationships"];
+const isStarterMap = (nodes: MarketNodeData[]) =>
+  nodes.every((n) => STARTERS.includes(n.id) && n.updatedAt === n.createdAt && n.fitScore == null);
+
 export function ImportDialog({ open, onOpenChange, onImportComplete }: ImportDialogProps) {
   const [canvasPath, setCanvasPath] = useState("");
   const [vaultPath, setVaultPath] = useState(savedVaultPath);
@@ -29,10 +34,9 @@ export function ImportDialog({ open, onOpenChange, onImportComplete }: ImportDia
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // A fresh map holds only the three starter markets, which an import should replace.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: decided once, when the dialog opens
+  // An untouched starter map is the one thing an import should replace without being asked.
   useEffect(() => {
-    if (open) setClearExisting(useStore.getState().nodes.length <= 4);
+    if (open) setClearExisting(isStarterMap(useStore.getState().nodes));
   }, [open]);
 
   const handleImport = async () => {
@@ -74,7 +78,7 @@ export function ImportDialog({ open, onOpenChange, onImportComplete }: ImportDia
           </DialogTitle>
           <DialogDescription>
             Import a .canvas file from your Obsidian vault. Markdown content from linked files will
-            be imported as node notes.
+            be imported as notes.
           </DialogDescription>
         </DialogHeader>
 
@@ -124,8 +128,9 @@ export function ImportDialog({ open, onOpenChange, onImportComplete }: ImportDia
             <div className="flex items-start gap-2 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md">
               <AlertTriangle className="w-4 h-4 text-yellow-600 mt-0.5 flex-shrink-0" />
               <p className="text-sm text-yellow-700 dark:text-yellow-400">
-                This deletes every niche in the app first, with its notes, research, evaluations and
-                24-step plans.
+                Niches that aren't in this canvas are deleted, with their notes, evaluations and
+                plans. The others take over the text and place from the canvas, and keep their
+                evaluations and plans.
               </p>
             </div>
           )}
@@ -138,7 +143,7 @@ export function ImportDialog({ open, onOpenChange, onImportComplete }: ImportDia
                 <span className="font-medium">Import Complete</span>
               </div>
               <p className="text-sm text-green-600 dark:text-green-400">
-                {result.nodesImported} nodes, {result.edgesImported} edges imported.{" "}
+                {result.nodesImported} niches and {result.edgesImported} connections imported.{" "}
                 {result.filesRead} markdown files read.
                 {result.alreadyPresent > 0 && ` ${result.alreadyPresent} were already here.`}
               </p>

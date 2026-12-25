@@ -5,7 +5,7 @@ const card = (page: Page, label: string) => page.locator(".react-flow__node", { 
 const mode = (page: Page, name: string) =>
   page.getByRole("navigation", { name: "Mode" }).getByRole("button", { name }).click();
 const pick = async (page: Page, label: string) => {
-  await page.getByPlaceholder("Search nodes...").fill(label);
+  await page.getByPlaceholder("Search niches...").fill(label);
   await page.getByRole("button", { name: label }).last().click();
 };
 
@@ -31,7 +31,7 @@ test.describe("Explore", () => {
 
   test("adds a niche under the selected one", async ({ page }) => {
     await card(page, "Sleep Optimization").click();
-    await page.getByRole("button", { name: "Add Node" }).click();
+    await page.getByRole("button", { name: "Add niche" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox").first().fill("Meal kits");
     await dialog
@@ -73,6 +73,33 @@ test.describe("Notes", () => {
     await pick(page, "Sleep Optimization");
     await expect(page.getByRole("heading", { name: "Naps" })).toBeVisible();
   });
+
+  test("says when a note could not be saved", async ({ page }) => {
+    await card(page, "Sleep").dblclick();
+    await page.evaluate(() => {
+      // biome-ignore lint/suspicious/noExplicitAny: the mock put it there
+      const tauri = (window as any).__TAURI_INTERNALS__;
+      const { invoke } = tauri;
+      tauri.invoke = (cmd: string, args: unknown) =>
+        cmd === "update_node" ? Promise.reject("disk full") : invoke(cmd, args);
+    });
+    await page.locator("[role=textbox][data-slate-editor]").click();
+    await page.keyboard.type("Naps");
+    await expect(page.getByText(/Note not saved/)).toBeVisible();
+  });
+
+  test("opens a note the rich editor would damage as plain text", async ({ page }) => {
+    await pick(page, "Nutrition & Diet");
+    await page.getByRole("button", { name: "Note", exact: true }).click();
+    const plain = page.getByLabel("Note as plain text");
+    await expect(plain).toHaveValue(/<details>/);
+    await plain.press("ControlOrMeta+End");
+    await plain.pressSequentially(" Mine.");
+    // At once, before the delayed save.
+    await pick(page, "Sleep Optimization");
+    await pick(page, "Nutrition & Diet");
+    await expect(plain).toHaveValue("Fact.\n\n<details>Source</details> Mine.");
+  });
 });
 
 test.describe("Evaluate", () => {
@@ -98,6 +125,7 @@ test.describe("Evaluate", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByLabel("Founder-market fit")).toContainText("60/100");
     await expect(page.getByText("Edited by you")).toBeVisible();
+    await expect(page.getByLabel("Founder-market fit")).toContainText("Too early to tell");
 
     await page.getByRole("button", { name: "All niches" }).click();
     await expect(page.getByRole("row").nth(1)).toContainText("Sleep Optimization");
@@ -142,5 +170,22 @@ test.describe("Execute", () => {
     await expect(page.getByText(/Step 1 changed after you accepted/)).toBeVisible();
     await page.getByRole("button", { name: "Accept again and continue" }).click();
     await expect(steps.getByText("check")).toHaveCount(0);
+
+    // Editing a flagged step is not the same as accepting it again.
+    await steps.getByRole("button").first().click();
+    await page.getByLabel("What you already know").fill("New fact");
+    await steps.getByRole("button").nth(1).click();
+    await expect(page.getByText(/Step 1 changed after you accepted/)).toBeVisible();
+    await page.getByLabel("What you already know").fill("Also new");
+    await steps.getByRole("button").first().click();
+    await expect(steps).toContainText("1 of 24 accepted");
+
+    // What was typed just before "Add below mine" is kept.
+    await page.getByRole("button", { name: "Draft with AI" }).click();
+    await page.locator("[role=textbox][data-slate-editor]").last().click();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(" Last words");
+    await page.getByRole("button", { name: "Add below mine" }).click();
+    await expect(page.locator("[role=textbox][data-slate-editor]")).toContainText("Last words");
   });
 });

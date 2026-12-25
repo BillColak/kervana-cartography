@@ -25,12 +25,12 @@
         "title": "Kervana",
         "width": 1400,
         "height": 900,
-        "minWidth": 800,
+        "minWidth": 1000,
         "minHeight": 600
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "plugins": {}

@@ -177,7 +177,7 @@ export function CanvasContextMenu({
             <DialogDescription>
               {similar?.items.length
                 ? "Compared by meaning, using name, notes and pain points."
-                : "Nothing to compare with yet. Press Embed in the toolbar first."}
+                : "Nothing to compare with yet. Press Index niches in the toolbar first."}
             </DialogDescription>
           </DialogHeader>
           <ul className="space-y-1">

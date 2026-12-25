@@ -41,11 +41,13 @@ Work in progress lives in the stores, so it survives switching between modes.
 
 ## Data
 
-SQLite in the app data folder (`com.kervana.cartography`), or wherever `KERVANA_DB` points. A `kervana.db` from an older
-version in the working folder is copied there on first start and left alone after that.
+SQLite in the app data folder (`com.kervana.cartography`), or wherever `KERVANA_DB` points. The path is printed at
+start-up. An older version kept `kervana.db` in the folder it was started from. It is copied over once, but only if the new
+version is first started from that same folder. Otherwise copy the file by hand before the first start.
 
 - A niche has one parent. The tree is kept in `nodes.parent_id`, and `edges` mirrors it for drawing. `create_edge` moves
   the niche and refuses loops. Deleting a niche deletes everything below it.
+  Older versions didn't keep the two in step. `repair_parents` fixes that at start-up.
 - `nodes_fts` is the search index. Triggers keep it in step. A match in the name ranks above one in the text.
 - `nodes.fit_score` is a copy for quick sorting. The truth is `framework_results` and `step_results`.
 - New columns are added in `init_tables` when missing. There is no migration tool.

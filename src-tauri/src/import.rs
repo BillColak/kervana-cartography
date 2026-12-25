@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Component, Path};
 use tauri::State;
 
 use crate::{db, export, AppState};
@@ -76,12 +76,15 @@ fn determine_level(depth: usize) -> &'static str {
 
 /// Read markdown content from a file path relative to vault root
 fn read_markdown(vault_path: &Path, file_path: &str) -> Option<String> {
-    let full_path = vault_path.join(file_path);
-    std::fs::read_to_string(&full_path).ok()
+    // A canvas made by someone else must not be able to pull in files from outside the vault.
+    if !Path::new(file_path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    std::fs::read_to_string(vault_path.join(file_path)).ok()
 }
 
 /// Values of the `tags` property at the top of a note, as a list or on one line.
-fn parse_tags(markdown: &str) -> Vec<String> {
+pub fn parse_tags(markdown: &str) -> Vec<String> {
     let mut lines = markdown.lines();
     if lines.next().map(str::trim) != Some("---") {
         return Vec::new();
@@ -107,7 +110,7 @@ fn clean(s: &str) -> String {
 }
 
 /// Top-level bullets under a `## heading`.
-fn parse_bullets(markdown: &str, heading: &str) -> Vec<String> {
+pub fn parse_bullets(markdown: &str, heading: &str) -> Vec<String> {
     markdown
         .lines()
         .skip_while(|l| !l.strip_prefix("## ").is_some_and(|h| h.trim().eq_ignore_ascii_case(heading)))
@@ -161,17 +164,27 @@ fn build_depth_map(edges: &[ObsidianEdge], root_ids: &[String]) -> HashMap<Strin
     depths
 }
 
-/// Find parent of each node from edges
+/// Find parent of each node from edges. An edge that would close a circle is left out: niches in a
+/// circle have no top, so they would show up nowhere in the tree.
 fn build_parent_map(edges: &[ObsidianEdge]) -> HashMap<String, String> {
-    let mut parents = HashMap::new();
+    let mut parents: HashMap<String, String> = HashMap::new();
     for edge in edges {
+        let mut up = Some(&edge.from_node);
+        while up.is_some_and(|id| *id != edge.to_node) {
+            up = up.and_then(|id| parents.get(id));
+        }
+        if up.is_some() {
+            continue;
+        }
         parents.insert(edge.to_node.clone(), edge.from_node.clone());
     }
     parents
 }
 
 /// Copy a canvas and its notes into the app. Node ids are kept, so importing the same canvas again
-/// only adds what is new and leaves work done in the app alone. `clear_existing` starts over.
+/// only adds what is new and leaves work done in the app alone. `clear_existing` makes the map equal
+/// to the canvas: other niches go, and those in it take over its text but keep their evaluations,
+/// research and plans, which a canvas can't hold.
 #[tauri::command]
 pub fn import_obsidian_canvas(
     canvas_path: String,
@@ -197,8 +210,12 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
     // One transaction: a failed import must not leave the old map deleted.
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     if clear_existing {
-        tx.execute("DELETE FROM nodes", []).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM edges", []).map_err(|e| e.to_string())?;
+        for node in db::get_all_nodes(&tx)?.iter().filter(|n| !ids.contains(n.id.as_str())) {
+            tx.execute("DELETE FROM nodes WHERE id = ?1", [&node.id]).map_err(|e| e.to_string())?;
+        }
     }
+    let had_niches = !db::get_all_nodes(&tx)?.is_empty();
 
     let parent_map = build_parent_map(&canvas.edges);
     let root_ids: Vec<String> =
@@ -216,7 +233,8 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
     let now = db::now();
 
     for node in &canvas.nodes {
-        if db::get_node(&tx, &node.id).is_ok() {
+        let existing = db::get_node(&tx, &node.id).ok();
+        if existing.is_some() && !clear_existing {
             result.already_present += 1;
             continue;
         }
@@ -227,7 +245,9 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
                 Some(_) => result.files_read += 1,
                 None => result.errors.push(format!("Could not read: {file}")),
             }
-            (label_from_file(file), text.unwrap_or_default().replace("\r\n", "\n"))
+            // A note that can't be read must not empty the one that is here.
+            let text = text.or_else(|| existing.map(|n| n.markdown)).unwrap_or_default();
+            (label_from_file(file), text.replace("\r\n", "\n"))
         } else {
             let text = node.text.clone().unwrap_or_default();
             let label = text.lines().next().unwrap_or("").trim_start_matches('#').trim().to_string();
@@ -243,7 +263,11 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
         tx.execute(
             "INSERT INTO nodes (id, label, level, color, markdown, tags, pain_points, audiences, research_status,
                                 parent_id, x, y, width, height, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)
+             ON CONFLICT(id) DO UPDATE SET
+                label = excluded.label, level = excluded.level, color = excluded.color, markdown = excluded.markdown,
+                tags = excluded.tags, pain_points = excluded.pain_points, audiences = excluded.audiences,
+                parent_id = excluded.parent_id, x = excluded.x, y = excluded.y, updated_at = excluded.updated_at",
             rusqlite::params![
                 node.id,
                 label,
@@ -274,8 +298,43 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
         result.edges_imported += 1;
     }
 
+    if had_niches && !clear_existing {
+        place_added(&tx, &added, &depth_map)?;
+    }
+
     tx.commit().map_err(|e| e.to_string())?;
     Ok(result)
+}
+
+/// The canvas knows nothing about the cards already here, so its positions would land on top of them.
+fn place_added(conn: &Connection, added: &HashSet<&str>, depths: &HashMap<String, usize>) -> Result<(), String> {
+    let (mut new, mut here): (Vec<_>, Vec<_>) =
+        db::get_all_nodes(conn)?.into_iter().partition(|n| added.contains(n.id.as_str()));
+    let bottom = here.iter().map(|n| n.y).fold(f64::MIN, f64::max) + 300.0;
+    let left = here.iter().map(|n| n.x).fold(f64::MAX, f64::min);
+    let (top, first) = (
+        new.iter().map(|n| n.y).fold(f64::MAX, f64::min),
+        new.iter().map(|n| n.x).fold(f64::MAX, f64::min),
+    );
+    new.sort_by_key(|n| depths.get(&n.id).copied().unwrap_or(0));
+    for mut node in new {
+        // Under a niche that was already here: next to it, below its other children.
+        // Anything else keeps its shape, moved below the map.
+        let parent = here.iter().find(|n| Some(&n.id) == node.parent_id.as_ref() && !added.contains(n.id.as_str()));
+        (node.x, node.y) = match parent {
+            Some(p) => here
+                .iter()
+                .filter(|n| n.parent_id.as_ref() == Some(&p.id))
+                .map(|n| (n.x, n.y + 160.0))
+                .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+                .unwrap_or((p.x + 340.0, p.y)),
+            None => (left + node.x - first, bottom + node.y - top),
+        };
+        conn.execute("UPDATE nodes SET x = ?1, y = ?2 WHERE id = ?3", rusqlite::params![node.x, node.y, node.id])
+            .map_err(|e| e.to_string())?;
+        here.push(node);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -320,6 +379,18 @@ mod tests {
         assert_eq!(parents.get("child2").unwrap(), "root");
         assert_eq!(parents.get("grandchild").unwrap(), "child1");
         assert!(parents.get("root").is_none());
+
+        let edge = |a: &str, b: &str| ObsidianEdge { id: "e".into(), from_node: a.into(), to_node: b.into() };
+        let circle = build_parent_map(&[edge("a", "a"), edge("a", "b"), edge("b", "c"), edge("c", "a")]);
+        assert_eq!((circle.len(), circle.contains_key("a")), (2, false));
+    }
+
+    #[test]
+    fn files_outside_the_vault_are_not_read() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(read_markdown(here, "Cargo.toml").is_some());
+        assert!(read_markdown(&here.join("src"), "../Cargo.toml").is_none());
+        assert!(read_markdown(here, here.join("Cargo.toml").to_str().unwrap()).is_none());
     }
 
     #[test]
@@ -366,6 +437,8 @@ mod tests {
         let second = import(&conn, &canvas(more), vault, false).unwrap();
         assert_eq!((second.nodes_imported, second.already_present), (1, 2));
         assert_eq!(db::get_node(&conn, "b").unwrap().markdown, "mine");
+        // "c" joins "b" under "a" without landing on it.
+        assert_eq!(db::get_node(&conn, "c").unwrap().y, 160.0);
 
         // Nothing is lost when the file is no good, even in replace mode.
         assert!(import(&conn, r#"{"nodes":[],"edges":[]}"#, vault, true).is_err());

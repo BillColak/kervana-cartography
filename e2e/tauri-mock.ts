@@ -54,7 +54,9 @@ export function mockTauri() {
       competition: "medium",
       validationScore: 65,
     }),
-    node("nutrition", "Nutrition & Diet", "submarket", "root", 340, 300),
+    node("nutrition", "Nutrition & Diet", "submarket", "root", 340, 300, {
+      markdown: "Fact.\n\n<details>Source</details>",
+    }),
     node("sleep", "Sleep Optimization", "niche", "fitness", 680, 100),
   ];
   let edges = [
@@ -78,6 +80,7 @@ export function mockTauri() {
     return {
       results: list,
       fitScore,
+      fitBasis: list.length,
       acceptedSteps: (steps[id] ?? []).filter((s) => s.accepted).length,
     };
   };

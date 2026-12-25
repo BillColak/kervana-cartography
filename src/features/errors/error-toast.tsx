@@ -11,6 +11,7 @@ export function ErrorToast() {
       {errors.map((err) => (
         <div
           key={err.id}
+          role="alert"
           className="bg-red-600 text-white px-4 py-3 rounded-lg shadow-lg flex items-start gap-3 animate-in slide-in-from-right"
         >
           <div className="flex-1 min-w-0">
@@ -19,6 +20,7 @@ export function ErrorToast() {
           </div>
           <button
             type="button"
+            aria-label="Close message"
             onClick={() => dismissError(err.id)}
             className="text-red-200 hover:text-white shrink-0"
           >

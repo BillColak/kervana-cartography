@@ -16,6 +16,8 @@ export interface MarketNodeData extends Record<string, unknown> {
   validationScore?: number;
   /** Founder-market fit from Evaluate mode, 0-100. */
   fitScore?: number | null;
+  /** How many frameworks that score rests on. */
+  fitBasis?: number;
   /** Children are folded away on the canvas. */
   collapsed?: boolean;
   parentId: string | null;

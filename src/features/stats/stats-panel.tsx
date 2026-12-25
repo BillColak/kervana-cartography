@@ -1,7 +1,7 @@
-import { useStore } from "@/lib/store";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { useStore } from "@/lib/store";
 import type { CompetitionLevel, NodeLevel, ResearchStatus } from "@/types/market";
 import { BarChart3, Brain, Layers, Target, TrendingUp, Users } from "lucide-react";
 import { useMemo } from "react";
@@ -102,7 +102,7 @@ export function StatsPanel() {
   if (nodes.length === 0) {
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground">
-        <p>No nodes to analyze. Add some markets to see statistics.</p>
+        <p>No niches yet. Add some markets to see statistics.</p>
       </div>
     );
   }
