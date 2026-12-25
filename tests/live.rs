@@ -21,7 +21,7 @@ fn every_kind_of_question_works() {
     println!("Porter: {} by {}", result.results[0].score, result.results[0].model);
     assert_eq!(result.results[0].data["forces"].as_array().unwrap().len(), 5);
     let draft = evaluate::draft_step(&db, "health", 1, "I know pharmacies").unwrap();
-    println!("draft: {} words", draft.split_whitespace().count());
+    println!("draft: {} words", draft.0.split_whitespace().count());
     embeddings::index_all(&db).unwrap();
     println!("similar: {:?}", embeddings::similar(&db, "health").unwrap());
 }

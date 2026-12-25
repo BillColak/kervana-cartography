@@ -19,6 +19,9 @@ struct ObsidianNode {
     width: f64,
     height: f64,
     color: Option<String>,
+    /// Only in our own exports.
+    #[serde(rename = "kervanaLabel")]
+    label: Option<String>,
 }
 
 /// Obsidian canvas edge format
@@ -78,7 +81,9 @@ fn read_markdown(vault_path: &Path, file_path: &str) -> Option<String> {
     if !Path::new(file_path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
         return None;
     }
-    std::fs::read_to_string(vault_path.join(file_path)).ok()
+    // Nor through a link inside the vault that points somewhere else.
+    let path = vault_path.join(file_path).canonicalize().ok()?;
+    path.starts_with(vault_path.canonicalize().ok()?).then(|| std::fs::read_to_string(path).ok())?
 }
 
 /// Values of the `tags` property at the top of a note, as a list or on one line.
@@ -121,7 +126,7 @@ pub fn parse_bullets(markdown: &str, heading: &str) -> Vec<String> {
 }
 
 /// Extract label from file path (filename without extension)
-fn label_from_file(file_path: &str) -> String {
+pub fn label_from_file(file_path: &str) -> String {
     Path::new(file_path).file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string()
 }
 
@@ -187,6 +192,25 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
     let ids: HashSet<&str> = canvas.nodes.iter().map(|n| n.id.as_str()).collect();
     canvas.edges.retain(|e| ids.contains(e.from_node.as_str()) && ids.contains(e.to_node.as_str()));
 
+    let files: HashSet<&str> = canvas.nodes.iter().filter_map(|n| n.file.as_deref()).collect();
+    let texts: HashMap<&str, String> =
+        files.iter().filter_map(|f| Some((*f, read_markdown(vault, f)?.replace("\r\n", "\n")))).collect();
+    let missing: Vec<&str> = files.iter().copied().filter(|f| !texts.contains_key(f)).collect();
+    // Without its notes a canvas is only boxes, and replacing would trade real work for them.
+    if !missing.is_empty() && (clear_existing || texts.is_empty()) {
+        let hint = if texts.is_empty() {
+            "Is this the right vault folder?"
+        } else {
+            "If you import without replacing, they come in empty."
+        };
+        let first = missing.iter().take(5).copied().collect::<Vec<_>>().join("\n");
+        return Err(format!(
+            "Nothing was changed, because {} of {} notes can't be read. {hint}\n{first}",
+            missing.len(),
+            files.len()
+        ));
+    }
+
     // One transaction: a failed import must not leave the old map deleted.
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     if clear_existing {
@@ -213,31 +237,24 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
     let now = db::now();
 
     for node in &canvas.nodes {
-        let existing = db::get_node(&tx, &node.id).ok();
-        if existing.is_some() && !clear_existing {
+        if !clear_existing && db::get_node(&tx, &node.id).is_ok() {
             result.already_present += 1;
             continue;
         }
 
-        let (label, mut markdown) = if let Some(file) = &node.file {
-            let text = read_markdown(vault, file);
-            match text {
-                Some(_) => result.files_read += 1,
-                None => result.errors.push(format!("Could not read: {file}")),
+        let (label, markdown) = if let Some(file) = &node.file {
+            match texts.contains_key(file.as_str()) {
+                true => result.files_read += 1,
+                false => result.errors.push(format!("Could not read: {file}")),
             }
-            // A note that can't be read must not empty the one that is here.
-            let text = text.or_else(|| existing.map(|n| n.markdown)).unwrap_or_default();
-            (label_from_file(file), text.replace("\r\n", "\n"))
+            let label = node.label.clone().filter(|l| export::real_name(l, file));
+            let text = texts.get(file.as_str()).map(|t| export::without_results(t)).unwrap_or_default();
+            (label.unwrap_or_else(|| label_from_file(file)), text)
         } else {
             let text = node.text.clone().unwrap_or_default();
             let label = text.lines().next().unwrap_or("").trim_start_matches('#').trim().to_string();
             (if label.is_empty() { "Untitled".to_string() } else { label }, text)
         };
-        // Our own export adds results below this line; they already live in the database.
-        if let Some(at) = markdown.find(export::RESULTS_MARKER) {
-            markdown.truncate(markdown[..at].trim_end().len());
-        }
-
         let pains = parse_bullets(&markdown, "Pain Points");
         let depth = depth_map.get(&node.id).copied().unwrap_or(0);
         tx.execute(
@@ -247,7 +264,8 @@ pub fn import(conn: &Connection, canvas: &str, vault: &Path, clear_existing: boo
              ON CONFLICT(id) DO UPDATE SET
                 label = excluded.label, level = excluded.level, color = excluded.color, markdown = excluded.markdown,
                 tags = excluded.tags, pain_points = excluded.pain_points, audiences = excluded.audiences,
-                parent_id = excluded.parent_id, x = excluded.x, y = excluded.y, updated_at = excluded.updated_at",
+                parent_id = excluded.parent_id, x = excluded.x, y = excluded.y,
+                created_at = excluded.created_at, updated_at = excluded.updated_at",
             rusqlite::params![
                 node.id,
                 label,
@@ -372,6 +390,48 @@ mod tests {
         assert!(read_markdown(here, "Cargo.toml").is_some());
         assert!(read_markdown(&here.join("src"), "../Cargo.toml").is_none());
         assert!(read_markdown(here, here.join("Cargo.toml").to_str().unwrap()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_out_of_the_vault_are_not_followed() {
+        let vault = std::env::temp_dir().join(format!("kervana-links-{}", std::process::id()));
+        std::fs::create_dir_all(&vault).unwrap();
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        std::os::unix::fs::symlink(outside, vault.join("Secret.md")).unwrap();
+        std::fs::write(vault.join("Real.md"), "here").unwrap();
+        std::os::unix::fs::symlink(vault.join("Real.md"), vault.join("Inside.md")).unwrap();
+        assert!(read_markdown(&vault, "Secret.md").is_none());
+        assert_eq!(read_markdown(&vault, "Inside.md").as_deref(), Some("here"));
+        std::fs::remove_dir_all(vault).unwrap();
+    }
+
+    #[test]
+    fn the_wrong_vault_folder_changes_nothing() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_tables(&conn).unwrap();
+        crate::seed::seed_database(&conn).unwrap();
+        assert!(crate::seed::untouched(&conn).unwrap());
+        crate::evaluate::write_step(&conn, "health", 1, "", "My plan", true).unwrap();
+        assert!(!crate::seed::untouched(&conn).unwrap());
+
+        let before = db::get_all_nodes(&conn).unwrap();
+        let canvas = |file: &str| {
+            format!(
+                r#"{{"nodes":[{{"id":"n","type":"file","file":"Cargo.toml","x":0,"y":0,"width":1,"height":1}},
+                {{"id":"m","type":"file","file":"{file}","x":0,"y":0,"width":1,"height":1}}],"edges":[]}}"#
+            )
+        };
+        let (here, wrong) = (Path::new(env!("CARGO_MANIFEST_DIR")), Path::new("/no/such/vault"));
+        for replace in [true, false] {
+            assert!(import(&conn, &canvas("Cargo.lock"), wrong, replace).unwrap_err().contains("right vault"));
+        }
+        assert!(import(&conn, &canvas("Gone.md"), here, true).unwrap_err().contains("1 of 2"));
+        assert_eq!(db::get_all_nodes(&conn).unwrap(), before);
+        assert_eq!(crate::evaluate::evaluation(&conn, "health").unwrap().accepted_steps, 1);
+        // Adding is harmless, so one missing note doesn't stop it.
+        let added = import(&conn, &canvas("Gone.md"), here, false).unwrap();
+        assert_eq!((added.nodes_imported, added.errors.len()), (2, 1));
     }
 
     #[test]

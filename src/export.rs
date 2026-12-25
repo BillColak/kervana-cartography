@@ -3,11 +3,23 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::import::{parse_bullets, parse_tags};
+use crate::import::{label_from_file, parse_bullets, parse_tags};
 use crate::{db, evaluate};
 
 /// Separates the user's own note from results the export adds. Hidden in Obsidian's reading view.
-pub const RESULTS_MARKER: &str = "%% kervana-results %%";
+const RESULTS_START: &str = "%% kervana-results %%";
+const RESULTS_END: &str = "%% kervana-results-end %%";
+
+/// The note without the results, which already live in the database. What the user wrote below them stays.
+/// Notes exported before there was an end mark lose everything from the start mark on.
+pub fn without_results(markdown: &str) -> String {
+    let Some((above, rest)) = markdown.split_once(RESULTS_START) else {
+        return markdown.to_string();
+    };
+    let below = rest.split_once(RESULTS_END).map_or("", |(_, below)| below.trim());
+    let above = above.trim_end();
+    if below.is_empty() { above.to_string() } else { format!("{above}\n\n{below}") }
+}
 
 /// A file name Obsidian and Windows both accept.
 fn file_name(label: &str) -> String {
@@ -27,6 +39,14 @@ fn file_name(label: &str) -> String {
     } else {
         name.to_string()
     }
+}
+
+/// A file name can't hold every name and gets a number when it is taken, so the canvas keeps the real name.
+/// It counts as long as the file has the name the export gave it.
+pub fn real_name(label: &str, file: &str) -> bool {
+    let (base, stem) = (file_name(label), label_from_file(file));
+    let rest = stem.strip_prefix(&base);
+    rest.is_some_and(|r| r.is_empty() || r.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()))
 }
 
 /// Add the items the text doesn't list yet, under their heading when it is already there.
@@ -86,7 +106,7 @@ fn note(conn: &Connection, node: &db::MarketNode) -> Result<String, String> {
     out = with_items(&out, "Target Audiences", &node.audiences);
     let results = evaluate::report(conn, &node.id)?;
     if !results.is_empty() {
-        out.push_str(&format!("\n\n{RESULTS_MARKER}\n\n{results}"));
+        out.push_str(&format!("\n\n{RESULTS_START}\n\n{results}\n\n{RESULTS_END}"));
     }
     out.push('\n');
     Ok(out)
@@ -120,6 +140,7 @@ pub fn export(conn: &Connection, vault: &Path) -> Result<String, String> {
         canvas_nodes.push(json!({
             "id": node.id, "type": "file", "file": format!("{folder}/{name}.md"),
             "x": node.x.round(), "y": node.y.round(), "width": node.width, "height": node.height, "color": node.color,
+            "kervanaLabel": node.label,
         }));
     }
     let edges: Vec<_> = db::get_edges(conn)?
@@ -181,6 +202,10 @@ mod tests {
         let vault = std::env::temp_dir().join(db::new_id(&conn, "kervana_test").unwrap());
         std::fs::create_dir(&vault).unwrap();
         let dir = export(&conn, &vault).unwrap();
+        // Written in Obsidian, below the results.
+        let file = Path::new(&dir).join("Wealth.md");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{text}\nMy later thought\n")).unwrap();
         let canvas = std::fs::read_to_string(Path::new(&dir).join("Market Map.canvas")).unwrap();
         let before = db::get_all_nodes(&conn).unwrap();
         db::create_node(&conn, &input("Made after the export")).unwrap();
@@ -190,6 +215,10 @@ mod tests {
         assert_eq!((result.nodes_imported, result.files_read), (before.len(), before.len()));
         assert!(result.errors.is_empty());
         let back = db::get_node(&conn, &a.id).unwrap();
+        assert_eq!(back.label, "A/B: test?");
+        assert!(db::get_all_nodes(&conn).unwrap().iter().any(|n| n.label == "a-b- TEST-"));
+        // Renamed in Obsidian, so the new name counts.
+        assert!(!real_name("A/B: test?", "Export/Something else.md"));
         assert_eq!(
             (back.pain_points, back.tags, back.color.as_str()),
             (vec!["Slow".to_string()], vec!["t".to_string()], "#123456")
@@ -201,7 +230,9 @@ mod tests {
         let wealth = db::get_node(&conn, "wealth").unwrap();
         assert_eq!(wealth.pain_points, ["Known one", "Added in the app"]);
         assert_eq!(wealth.tags, ["old", "new"]);
-        assert!(wealth.markdown.contains("kind: x") && wealth.markdown.ends_with("## Notes\n\nText"));
+        assert!(
+            wealth.markdown.contains("kind: x") && wealth.markdown.ends_with("## Notes\n\nText\n\nMy later thought")
+        );
         // A canvas can't hold the plan, so replacing the map must not delete it.
         assert!(evaluate::report(&conn, "wealth").unwrap().contains("My plan"));
     }

@@ -27,5 +27,8 @@ sources: [src/ui/map.rs, src/ui/note.rs, src/notes.rs, src/tree.rs]
   put back unchanged.
 - `markdown_editor` shows text and page side by side from 620 wide, and one of the two below that.
 - egui has no bold font here: bold is a stronger colour, and normal text is a little lighter to make that visible.
-- A save that fails says so below the note, and stays there until the next save works.
+- A save that fails says so below the note. Then nothing takes the text off the screen: not another niche, not an import,
+  not closing the window. The user keeps it or discards it.
+- Every text field that belongs to a niche or step has its own id. egui keeps the undo history per id, so with a shared one
+  Ctrl+Z would put the text of one niche in another.
 - The side panel draws in a frame of its own. Content that is too wide would otherwise push it off the screen.

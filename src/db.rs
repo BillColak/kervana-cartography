@@ -1,4 +1,4 @@
-use rusqlite::{Connection, Result as SqliteResult};
+use rusqlite::{Connection, OptionalExtension, Result as SqliteResult};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MarketNode {
@@ -230,7 +230,7 @@ fn repair_parents(conn: &Connection) -> SqliteResult<()> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<SqliteResult<_>>()?;
     for (child, parent) in wrong {
-        if !above(conn, &parent).iter().any(|(id, _)| *id == child) {
+        if !above(conn, &parent)?.iter().any(|(id, _)| *id == child) {
             conn.execute("UPDATE nodes SET parent_id = ?1 WHERE id = ?2", [&parent, &child])?;
         }
     }
@@ -275,6 +275,15 @@ pub fn get_all_nodes(conn: &Connection) -> Result<Vec<MarketNode>, String> {
 
 pub fn get_node(conn: &Connection, id: &str) -> Result<MarketNode, String> {
     conn.query_row("SELECT * FROM nodes WHERE id = ?1", [id], row_to_node).map_err(|e| e.to_string())
+}
+
+/// The AI answers late. By then its niche can be gone, or an import can have put another text in its place,
+/// which gives it a new `created_at`.
+pub fn still_there(conn: &Connection, id: &str, created_at: i64) -> Result<(), String> {
+    match get_node(conn, id) {
+        Ok(node) if node.created_at == created_at => Ok(()),
+        _ => Err("The niche was deleted or replaced in the meantime, so the answer was thrown away.".into()),
+    }
 }
 
 pub fn create_node(conn: &Connection, input: &CreateNodeInput) -> Result<MarketNode, String> {
@@ -380,25 +389,25 @@ pub fn delete_node(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// (id, label) of everything above a node, nearest first. Stops at 50 in case of a loop.
-fn above(conn: &Connection, id: &str) -> Vec<(String, String)> {
-    let run = || -> SqliteResult<Vec<_>> {
-        conn.prepare(
-            "WITH RECURSIVE up(id, label, parent_id, depth) AS (
-                SELECT id, label, parent_id, 0 FROM nodes WHERE id = ?1
-                UNION ALL
-                SELECT n.id, n.label, n.parent_id, depth + 1 FROM nodes n JOIN up ON n.id = up.parent_id WHERE depth < 50
-             ) SELECT id, label FROM up WHERE depth > 0 ORDER BY depth",
-        )?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect()
-    };
-    run().unwrap_or_default()
+/// (id, label) of everything above a node, nearest first. Stops where a circle closes.
+fn above(conn: &Connection, id: &str) -> SqliteResult<Vec<(String, String)>> {
+    let mut parent =
+        conn.prepare("SELECT p.id, p.label FROM nodes n JOIN nodes p ON p.id = n.parent_id WHERE n.id = ?1")?;
+    let mut up: Vec<(String, String)> = vec![];
+    let mut at = id.to_string();
+    while let Some(next) = parent.query_row([&at], |r| Ok((r.get::<_, String>(0)?, r.get(1)?))).optional()? {
+        if next.0 == id || up.iter().any(|(seen, _)| *seen == next.0) {
+            break;
+        }
+        at = next.0.clone();
+        up.push(next);
+    }
+    Ok(up)
 }
 
 /// Labels from the top of the tree down to the node's parent.
 pub fn ancestors(conn: &Connection, id: &str) -> Vec<String> {
-    above(conn, id).into_iter().rev().map(|(_, label)| label).collect()
+    above(conn, id).unwrap_or_default().into_iter().rev().map(|(_, label)| label).collect()
 }
 
 pub fn child_labels(conn: &Connection, id: &str) -> Result<Vec<String>, String> {
@@ -420,7 +429,8 @@ pub fn get_edges(conn: &Connection) -> Result<Vec<MarketEdge>, String> {
 
 /// Put target under source. A node has one parent, so any earlier link to target is replaced.
 pub fn create_edge(conn: &Connection, source_id: &str, target_id: &str, color: &str) -> Result<MarketEdge, String> {
-    if source_id == target_id || above(conn, source_id).iter().any(|(id, _)| id == target_id) {
+    let over = above(conn, source_id).map_err(|e| e.to_string())?;
+    if source_id == target_id || over.iter().any(|(id, _)| id == target_id) {
         return Err("A niche can't be placed under itself or one of its own sub-niches.".into());
     }
     let id = format!("edge_{}_{}", source_id, target_id);
@@ -491,6 +501,35 @@ mod tests {
 
     fn seed_test_db(conn: &Connection) {
         crate::seed::seed_database(conn).unwrap();
+    }
+
+    #[test]
+    fn a_long_branch_cannot_be_hung_under_itself() {
+        let conn = setup_db();
+        let mut ids: Vec<String> = vec![];
+        for i in 0..60 {
+            let parent_id = ids.last().cloned();
+            let input = CreateNodeInput { label: format!("n{i}"), parent_id, ..Default::default() };
+            ids.push(create_node(&conn, &input).unwrap().id);
+        }
+        assert!(create_edge(&conn, &ids[59], &ids[0], "#fff").is_err());
+        assert_eq!(ancestors(&conn, &ids[59]).len(), 59);
+        assert_eq!(ancestors(&conn, &ids[59])[0], "n0");
+        // Damaged data must not hang anything.
+        conn.execute("UPDATE nodes SET parent_id = ?1 WHERE id = ?2", [&ids[59], &ids[0]]).unwrap();
+        assert_eq!(ancestors(&conn, &ids[59]).len(), 59);
+    }
+
+    #[test]
+    fn a_late_answer_only_counts_for_the_same_niche() {
+        let conn = setup_db();
+        seed_test_db(&conn);
+        let born = get_node(&conn, "health").unwrap().created_at;
+        update_node(&conn, "health", &UpdateNodeInput { label: Some("Mine".into()), ..Default::default() }).unwrap();
+        assert!(still_there(&conn, "health", born).is_ok());
+        assert!(still_there(&conn, "health", born - 1).is_err());
+        delete_node(&conn, "health").unwrap();
+        assert!(still_there(&conn, "health", born).is_err());
     }
 
     #[test]

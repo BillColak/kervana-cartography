@@ -9,7 +9,7 @@ pub mod seed;
 pub mod tree;
 pub mod ui;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -41,7 +41,8 @@ pub fn open(path: &Path, old: Option<PathBuf>) -> Result<(Connection, File), Str
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(fail)?;
     }
-    let lock = File::create(path.with_extension("lock")).map_err(fail)?;
+    // Added to the whole name: a map that is itself called something.lock must not be taken for the lock.
+    let lock = File::options().create(true).write(true).truncate(false).open(beside(path, ".lock")).map_err(fail)?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Err("Kervana is already open.".into()),
@@ -49,7 +50,7 @@ pub fn open(path: &Path, old: Option<PathBuf>) -> Result<(Connection, File), Str
     }
     if let Some(old) = old.filter(|_| !path.exists()) {
         // A copy, so the old one stays as a backup.
-        fs::copy(old, path).map_err(fail)?;
+        copy(&old, path).map_err(|e| format!("Can't copy the map from {}: {e}", old.display()))?;
     }
     let prepare = || -> Result<Connection, Box<dyn std::error::Error>> {
         let conn = Connection::open(path)?;
@@ -60,6 +61,24 @@ pub fn open(path: &Path, old: Option<PathBuf>) -> Result<(Connection, File), Str
     };
     let conn = prepare().map_err(|e| format!("Can't open {}: {e}", path.display()))?;
     Ok((conn, lock))
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+/// Through SQLite, because the newest changes can still be in a file next to the database.
+/// Only a finished copy gets the real name.
+fn copy(old: &Path, new: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let unfinished = beside(new, ".part");
+    if unfinished.exists() {
+        fs::remove_file(&unfinished)?;
+    }
+    let to = unfinished.to_str().ok_or("the folder's name has characters SQLite can't use")?;
+    Connection::open_with_flags(old, OpenFlags::SQLITE_OPEN_READ_ONLY)?.execute("VACUUM INTO ?1", [to])?;
+    Ok(fs::rename(unfinished, new)?)
 }
 
 #[cfg(test)]
@@ -83,6 +102,23 @@ mod tests {
         drop((conn, lock));
         // The old one is a backup from now on.
         assert_eq!(name(&open(&new, Some(old)).unwrap().0), "Changed");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_copy_has_the_newest_changes_and_a_lock_never_empties_a_map() {
+        let folder = std::env::temp_dir().join(format!("kervana-copy-{}", std::process::id()));
+        let (old, new) = (folder.join("old.db"), folder.join("map.lock"));
+        let (conn, _lock) = open(&old, None).unwrap();
+        // Still open, so the change is only in the file next to it.
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;").unwrap();
+        conn.execute("UPDATE nodes SET label = 'Newest' WHERE id = 'health'", []).unwrap();
+        for _ in 0..2 {
+            let (copy, _lock) = open(&new, Some(old.clone())).unwrap();
+            assert_eq!(db::get_node(&copy, "health").unwrap().label, "Newest");
+            assert_eq!(db::search_nodes(&copy, "newest").unwrap().len(), 1);
+        }
+        drop((conn, _lock));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 
 const SIZE: eframe::egui::Vec2 = vec2(1400.0, 900.0);
 
+/// A niche with this in its note gets its answers late.
+const SLOW: &str = "takes a while";
+
 /// What the stand-in answers, recognised by the question. Long texts, because real ones are.
 fn answer(asked: &str) -> Value {
     let reason = "Large chains already sell this cheaply, and a newcomer without a known name has to win every \
@@ -96,6 +99,10 @@ fn serve(listener: TcpListener) {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
+            // Time for the test to do something else in the meantime.
+            if String::from_utf8_lossy(&body).contains(SLOW) {
+                std::thread::sleep(Duration::from_millis(500));
+            }
             let asked: Value = serde_json::from_slice(&body).unwrap();
             let reply = if path.contains("embeddings") {
                 let text = asked["input"].as_str().unwrap();
@@ -209,6 +216,14 @@ impl Window<'_> {
     fn select(&mut self, id: &str) {
         self.h.state_mut().select(Some(id));
         self.h.run_ok();
+    }
+    fn undo(&mut self) {
+        self.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        self.h.run_ok();
+    }
+    fn start(&mut self, job: Job) {
+        let ctx = self.h.ctx.clone();
+        self.h.state_mut().start(&ctx, job);
     }
     fn mode(&mut self, mode: Mode) {
         self.h.state_mut().set_mode(mode);
@@ -401,6 +416,178 @@ fn a_failure_is_shown() {
     w.wait_for_the_ai();
     assert!(w.h.query_by_label_contains("Similar niches:").is_some());
     w.shot("20-error");
+    w.close();
+}
+
+/// Ctrl+Z works on the text in front of you, never with the text of the niche or step before it.
+#[test]
+fn undo_stays_with_its_own_text() {
+    let mut w = Window::open("undo", Theme::Dark);
+    let read = |w: &Window, id: &str| db::get_node(&w.stored(), id).unwrap();
+    w.select("health");
+    w.h.state_mut().set_mode(Mode::Explore);
+    let own = [read(&w, "health").markdown, read(&w, "wealth").markdown];
+    for id in ["health", "wealth"] {
+        w.select(id);
+        if let Some(button) = w.h.query_by_label("Write") {
+            button.click();
+            w.h.run_ok();
+        }
+        w.write("Text of Note", &format!("Typed in {id}. "));
+        w.pause();
+    }
+    for _ in 0..6 {
+        w.undo();
+        assert!(!w.app().note.text.contains("health") && !w.app().note.text.contains("Physical"));
+    }
+    w.pause();
+    assert!(read(&w, "health").markdown.contains("Typed in health."));
+    let wealth = read(&w, "wealth").markdown;
+    assert!(!wealth.contains("health") && !wealth.contains(&own[0]), "{wealth}");
+    assert_eq!(wealth, own[1], "undo did nothing");
+
+    w.mode(Mode::Execute);
+    for step in [1, 2] {
+        w.step(step);
+        w.write("Text of Your plan", &format!("Plan {step}"));
+        w.pause();
+    }
+    for _ in 0..6 {
+        w.undo();
+        assert!(!w.app().step.content.contains("Plan 1"));
+    }
+    w.pause();
+    let steps = evaluate::steps(&w.stored(), "wealth").unwrap();
+    assert_eq!((steps[0].content.as_str(), steps[1].content.as_str()), ("Plan 1", ""));
+
+    // The canvas is a worksheet with text fields as well.
+    for id in ["health", "wealth"] {
+        evaluate::save_result(&w.stored(), id, "lean-canvas", &json!({"problem": id}), "m").unwrap();
+    }
+    w.mode(Mode::Evaluate);
+    for id in ["health", "relationships", "wealth"] {
+        w.select(id);
+        w.click_with("Lean Canvas");
+        if id != "relationships" {
+            w.write("Problem", " typed");
+            w.pause();
+        }
+    }
+    for _ in 0..6 {
+        w.undo();
+    }
+    w.select("health");
+    let problem = |id: &str| evaluate::evaluation(&w.stored(), id).unwrap().results[0].data["problem"].clone();
+    assert!(problem("health").as_str().unwrap().contains("typed"));
+    assert_eq!(problem("wealth"), "wealth");
+    w.close();
+}
+
+#[test]
+fn text_that_cannot_be_saved_stays() {
+    let mut w = Window::open("unsaved", Theme::Light);
+    w.select("health");
+    w.click("Write");
+    let full = "CREATE TRIGGER full BEFORE UPDATE OF markdown ON nodes BEGIN SELECT RAISE(ABORT, 'disk is full'); END";
+    w.stored().execute_batch(full).unwrap();
+    w.write("Text of Note", "The only copy. ");
+    w.select("wealth");
+    w.shot("21-unsaved");
+    assert_eq!(w.app().selected.as_deref(), Some("health"));
+    assert!(w.app().note.text.contains("The only copy."));
+    w.click("Keep it");
+    w.shot("22-unsaved-note");
+
+    // It works again, so nothing was lost.
+    w.stored().execute_batch("DROP TRIGGER full").unwrap();
+    w.select("wealth");
+    assert_eq!(w.app().selected.as_deref(), Some("wealth"));
+    assert!(db::get_node(&w.stored(), "health").unwrap().markdown.contains("The only copy."));
+
+    // Or the user lets go of it.
+    w.stored().execute_batch(full).unwrap();
+    w.click("Write");
+    w.write("Text of Note", "Not needed. ");
+    w.select("health");
+    w.click("Discard my change");
+    w.select("health");
+    assert_eq!(w.app().selected.as_deref(), Some("health"));
+    w.close();
+}
+
+#[test]
+fn answers_that_come_late() {
+    let mut w = Window::open("late", Theme::Dark);
+    let slow = Some(vec![SLOW.to_string()]);
+    let slow = db::UpdateNodeInput { markdown: Some(SLOW.into()), pain_points: slow, ..Default::default() };
+    db::update_node(&w.stored(), "health", &slow).unwrap();
+
+    // One analysis of another niche doesn't stop "Run all".
+    w.mode(Mode::Evaluate);
+    w.start(Job::Framework("health".into(), "swot".into()));
+    w.select("wealth");
+    w.click_with("Run all");
+    w.wait_for_the_ai();
+    assert_eq!(w.app().detail.evaluation.results.len(), 9);
+
+    // Similar niches wait until the form is finished.
+    w.mode(Mode::Explore);
+    w.start(Job::Similar("health".into()));
+    w.click_with("Add niche");
+    w.write("Name of the niche", "Half a name");
+    w.wait_for_the_ai();
+    assert!(w.h.query_by_label("Similar niches").is_none());
+    w.click("Add");
+    w.h.run_ok();
+    assert!(w.h.query_by_label("Similar niches").is_some());
+    w.click("Close");
+
+    // The map is replaced while the AI works on the old one.
+    let canvas = w.folder.join("new.canvas");
+    let text = r#"{"nodes":[{"id":"health","type":"text","text":"Another Health","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#;
+    std::fs::write(&canvas, text).unwrap();
+    w.start(Job::Research("health".into(), "VALIDATE"));
+    w.start(Job::Step("health".into(), 1));
+    // Both have read the old text by now.
+    std::thread::sleep(Duration::from_millis(200));
+    let (ctx, folder) = (w.h.ctx.clone(), w.folder.clone());
+    w.h.state_mut().import(canvas.to_str().unwrap(), folder.to_str().unwrap(), true, &ctx).unwrap();
+    w.wait_for_the_ai();
+    let node = db::get_node(&w.stored(), "health").unwrap();
+    assert_eq!((node.label.as_str(), node.validation_score), ("Another Health", None));
+    w.select("health");
+    w.mode(Mode::Execute);
+    assert_eq!(w.app().step.content, "");
+    assert!(evaluate::steps(&w.stored(), "health").unwrap().is_empty());
+    w.close();
+}
+
+#[test]
+fn unusual_results_and_fresh_edits() {
+    let mut w = Window::open("unusual", Theme::Light);
+    let factor =
+        json!({"factors": [{"name": "Preis", "industry": 5, "you": 2, "action": "éliminer", "why": "zu teuer"}]});
+    evaluate::save_result(&w.stored(), "health", "blue-ocean", &factor, "m").unwrap();
+    evaluate::save_result(&w.stored(), "health", "lean-canvas", &json!({"problem": "Falls"}), "m").unwrap();
+    // Older versions stored answers like this one.
+    let old = r#"INSERT INTO framework_results VALUES ('health', 'vrio', 10, '{"resources": ["Experience"]}', 'm', 0)"#;
+    w.stored().execute_batch(old).unwrap();
+    w.mode(Mode::Evaluate);
+    w.select("health");
+    w.click_with("Blue Ocean");
+    assert!(w.h.query_by_label("Éliminer").is_some());
+    w.click_with("VRIO");
+    assert!(w.h.query_by_label_contains("This result is damaged").is_some());
+
+    // Typed a moment ago, so "Run again" has to ask.
+    w.click_with("Lean Canvas");
+    w.write("Problem", "Mine: ");
+    w.click("Run again");
+    assert!(w.h.query_by_label("Run it again?").is_some());
+    w.click("Cancel");
+    let stored = evaluate::evaluation(&w.stored(), "health").unwrap().results;
+    let canvas = stored.iter().find(|r| r.framework == "lean-canvas").unwrap();
+    assert!(canvas.data["problem"].as_str().unwrap().contains("Mine"));
     w.close();
 }
 

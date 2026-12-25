@@ -4,7 +4,7 @@ use super::{App, Job, Mode, PAUSE, charts, heading, notice, page, panel, primary
 use crate::evaluate::{self as evaluation, STEP_COUNT, STEPS, StepResult};
 use crate::tree;
 use eframe::egui::{
-    self, Align, Button, Frame, Label, Layout, Margin, Panel, RichText, ScrollArea, TextEdit, Ui, vec2,
+    self, Align, Button, Frame, Id, Label, Layout, Margin, Panel, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
 use egui_phosphor::regular as ph;
 use std::time::Instant;
@@ -33,20 +33,22 @@ impl App {
     }
 
     fn open_step(&mut self, step: i64) {
-        self.flush_step();
+        if !self.flush() {
+            return;
+        }
         self.load_step(Some(step));
         self.read_or_write();
     }
 
-    pub(super) fn flush_step(&mut self) {
+    pub(super) fn flush_step(&mut self) -> bool {
         self.step.due = None;
-        if !self.step.changed {
-            return;
+        if !self.step.changed || self.selected.is_none() {
+            return true;
         }
         // An edit doesn't answer "does this still hold?", so a flagged step has to be accepted again.
         let flagged = !tree::changed_since(&self.detail.steps, self.step.step).is_empty();
         let accepted = self.stored(self.step.step).is_some_and(|s| s.accepted);
-        self.save_step(accepted && !flagged);
+        self.save_step(accepted && !flagged)
     }
 
     fn save_step(&mut self, accepted: bool) -> bool {
@@ -146,7 +148,10 @@ impl App {
         }
 
         title(ui, "What you already know");
-        let notes = TextEdit::multiline(&mut self.step.notes).hint_text(&def.inputs).desired_rows(3);
+        let notes = TextEdit::multiline(&mut self.step.notes)
+            .id(Id::new(("know", id, step)))
+            .hint_text(&def.inputs)
+            .desired_rows(3);
         let notes = ui.add(notes.desired_width(f32::INFINITY).margin(Margin::same(10)));
         notes.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "What you already know"));
         let mut changed = notes.changed();
@@ -169,7 +174,13 @@ impl App {
         ui.add_space(6.0);
 
         let mut content = self.step.content.clone();
-        changed |= self.markdown_editor(ui, "Your plan", &mut content, "Write this step, or start from an AI draft.");
+        changed |= self.markdown_editor(
+            ui,
+            "Your plan",
+            Id::new(("plan", id, step)),
+            &mut content,
+            "Write this step, or start from an AI draft.",
+        );
         // Following a link in the preview has already opened another niche.
         if self.selected.as_deref() != Some(id) {
             return;

@@ -32,7 +32,8 @@ click or key -> App method -> SQLite -> App fields -> next frame
 | `dialogs.rs` | add, delete, profile, import, similar niches, keys |
 | `theme.rs` | colours and fonts, light and dark |
 
-Text is saved half a second after typing stops, and before anything that would replace it on screen (`App::flush`).
+Text is saved half a second after typing stops, and before anything that would replace it on screen (`App::flush`). When
+`flush` returns false the text is not stored, and whatever wanted to replace it has to stop.
 
 ## The rest
 
@@ -51,7 +52,8 @@ Text is saved half a second after typing stops, and before anything that would r
 SQLite in `com.kervana.cartography` in the data folder of the system (`%APPDATA%`, `~/.local/share`), or wherever
 `KERVANA_DB` points. A lock file next to it keeps a second window from showing an outdated map.
 
-The first versions kept `kervana.db` in the project folder. On the first start it is copied, if the app is started in that
+The first versions kept `kervana.db` in the project folder. On the first start it is copied, through SQLite so changes that are still in
+its side files come along, if the app is started in that
 folder or one inside it. Otherwise copy the file by hand before the first start.
 
 - A niche has one parent. The tree is kept in `nodes.parent_id`, and `edges` mirrors it for drawing. `create_edge` moves

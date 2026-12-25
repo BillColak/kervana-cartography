@@ -15,11 +15,13 @@ pub struct Analysis {
     pub framework: String,
     pub data: Option<Value>,
     changed: bool,
+    /// Not stored, and not tried again until the next change.
+    failed: bool,
 }
 
 impl Default for Analysis {
     fn default() -> Self {
-        Self { framework: FRAMEWORKS[0].id.clone(), data: None, changed: false }
+        Self { framework: FRAMEWORKS[0].id.clone(), data: None, changed: false, failed: false }
     }
 }
 
@@ -132,22 +134,29 @@ impl App {
     }
 
     pub(super) fn open_framework(&mut self, framework: &str) {
-        self.flush_analysis();
-        self.analysis = Analysis { framework: framework.into(), ..Default::default() };
+        if self.flush() {
+            self.analysis = Analysis { framework: framework.into(), ..Default::default() };
+        }
     }
 
-    pub(super) fn flush_analysis(&mut self) {
-        if !std::mem::take(&mut self.analysis.changed) {
-            return;
+    pub(super) fn flush_analysis(&mut self) -> bool {
+        let (Some(id), Some(data), true) = (&self.selected, &self.analysis.data, self.analysis.changed) else {
+            return true;
+        };
+        let framework = &self.analysis.framework;
+        if let Err(error) = evaluation::score(framework, data) {
+            // These numbers can't be right, so the stored ones come back.
+            self.check::<()>("Not saved", Err(error));
+            self.analysis = Analysis { framework: self.analysis.framework.clone(), ..Default::default() };
+            return true;
         }
-        if let (Some(id), Some(data)) = (&self.selected, &self.analysis.data) {
-            let result = evaluation::save_result(&self.conn(), id, &self.analysis.framework, data, "edited");
-            if self.check("Not saved", result).is_none() {
-                // Refused, so the stored values come back.
-                self.analysis.data = None;
-            }
+        let result = evaluation::save_result(&self.conn(), id, framework, data, "edited");
+        let saved = self.check("Not saved", result).is_some();
+        (self.analysis.changed, self.analysis.failed) = (!saved, !saved);
+        if saved {
             self.load_detail();
         }
+        saved
     }
 
     fn evaluate_niche(&mut self, ui: &mut Ui, node: &MarketNode) {
@@ -179,7 +188,7 @@ impl App {
                         let mut rest = missing.clone();
                         let first = rest.remove(0);
                         self.open_framework(&first);
-                        self.queue = Some((node.id.clone(), rest));
+                        self.queue = Some((Job::Framework(node.id.clone(), first.clone()), rest));
                         self.start(&ctx, Job::Framework(node.id.clone(), first));
                     }
                 }
@@ -280,8 +289,9 @@ impl App {
                         _ => "Run",
                     };
                     let button = if result.is_none() { primary(text) } else { Button::new(text) };
-                    if ui.add_enabled(!running, button).clicked() {
-                        if result.as_ref().is_some_and(|r| r.model == "edited") {
+                    // Saved first: what was just typed is also something to ask about.
+                    if ui.add_enabled(!running, button).clicked() && self.flush() {
+                        if self.result(&def.id).is_some_and(|r| r.model == "edited") {
                             self.dialog = Dialog::RunAgain(job.clone());
                         } else {
                             self.start(&ui.ctx().clone(), job.clone());
@@ -305,16 +315,25 @@ impl App {
                 });
                 return;
             };
+            if evaluation::score(&def.id, &result.data).is_err() {
+                ui.label(RichText::new("This result is damaged. Run it again.").weak());
+                return;
+            }
             let mut data = self.analysis.data.take().unwrap_or_else(|| result.data.clone());
             ui.add(Label::new(text(&data, "summary")).wrap());
             ui.add_space(10.0);
             // The new answer would replace whatever is changed while it runs.
-            let changed = ui.add_enabled_ui(!running, |ui| view(ui, &def.id, &mut data)).inner;
-            self.analysis.changed |= changed;
+            // Ids of their own for each niche, or undo would bring back the text of another one.
+            let ids = ui.push_id((&node.id, &def.id), |ui| {
+                ui.add_enabled_ui(!running, |ui| view(ui, &def.id, &mut data)).inner
+            });
+            if ids.inner {
+                (self.analysis.changed, self.analysis.failed) = (true, false);
+            }
             self.analysis.data = Some(data);
             // Stored once the number is let go of or the field is left, not on every step in between.
             let busy = ui.ctx().egui_is_using_pointer() || ui.memory(|m| m.focused().is_some());
-            if self.analysis.changed && !busy {
+            if self.analysis.changed && !self.analysis.failed && !busy {
                 self.flush_analysis();
             }
             ui.add_space(10.0);
@@ -527,7 +546,8 @@ fn view(ui: &mut Ui, framework: &str, data: &mut Value) -> bool {
                     2 => changed |= number(ui, item, "you", &format!("You: {name}"), 0.0..=10.0),
                     _ => {
                         let action = text(item, "action");
-                        let action = action[..1.min(action.len())].to_uppercase() + action.get(1..).unwrap_or_default();
+                        let first = action.chars().next().map_or(0, char::len_utf8);
+                        let action = action[..first].to_uppercase() + &action[first..];
                         ui.label(RichText::new(action).font(strong(13.0)));
                         wrapped(ui, RichText::new(text(item, "why")).weak());
                     }

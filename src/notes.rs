@@ -17,6 +17,12 @@ pub fn split_properties(markdown: &str) -> (&str, &str) {
     markdown.split_at(end().unwrap_or(0))
 }
 
+/// The other way round. Text always starts on a line of its own, or it would break the properties.
+pub fn join_properties(properties: &str, text: &str) -> String {
+    let gap = if properties.is_empty() || properties.ends_with('\n') || text.is_empty() { "" } else { "\n\n" };
+    format!("{properties}{gap}{text}")
+}
+
 /// Every [[link]] as (whole link, name, shown text). [[folder/Name#heading|text]] gives "Name" and "text".
 fn links(markdown: &str) -> Vec<(&str, &str, &str)> {
     let mut found = vec![];
@@ -116,6 +122,9 @@ mod tests {
         assert_eq!(split_properties(note), ("---\ntags: [a]\n---\n\n", "# Title\n\n- **First** line"));
         assert_eq!(split_properties("---\na: b\n---"), ("---\na: b\n---", ""));
         assert_eq!(split_properties("text\n---\nmore"), ("", "text\n---\nmore"));
+        assert_eq!(join_properties("---\na: b\n---", "Text"), "---\na: b\n---\n\nText");
+        assert_eq!(join_properties("---\na: b\n---\n\n", "Text"), "---\na: b\n---\n\nText");
+        assert_eq!((join_properties("", "Text"), join_properties("---\n---", "")), ("Text".into(), "---\n---".into()));
         assert_eq!(split_properties("---\nnot closed"), ("", "---\nnot closed"));
         assert_eq!(preview(note), "First line");
         assert_eq!(count_words(note), 5);

@@ -58,7 +58,8 @@ pub enum Job {
 
 enum Done {
     Stored,
-    Draft(String),
+    /// With the `created_at` of the niche it is for.
+    Draft(String, i64),
     Similar(Vec<(String, f64)>),
 }
 
@@ -106,11 +107,15 @@ pub struct App {
     research_tab: &'static str,
     founder: Option<Value>,
     analysis: evaluate::Analysis,
-    /// Frameworks still to run for a niche, after "Run all".
-    queue: Option<(String, Vec<String>)>,
+    /// "Run all": the framework that is running, and those still to run.
+    queue: Option<(Job, Vec<String>)>,
     pub step: execute::Draft,
     /// AI drafts the user hasn't decided about yet.
     drafts: HashMap<(String, i64), String>,
+    /// Similar niches that were found while another dialog was open.
+    similar: Option<Dialog>,
+    /// How many niches the AI can find by meaning.
+    indexed: usize,
 
     pub running: Vec<Job>,
     sender: Sender<(Job, Result<Done, String>)>,
@@ -264,6 +269,8 @@ impl App {
             queue: None,
             step: Default::default(),
             drafts: HashMap::new(),
+            similar: None,
+            indexed: 0,
             running: vec![],
             sender,
             receiver,
@@ -307,6 +314,8 @@ impl App {
         if let Some((nodes, edges)) = self.check("Can't read the map", result) {
             (self.nodes, self.edges) = (nodes, edges);
         }
+        let (indexed, _) = embeddings::get_embedding_stats(&self.conn());
+        self.indexed = indexed;
         self.cards.clear();
         let ids: HashSet<&String> = self.nodes.iter().map(|n| &n.id).collect();
         self.marked.retain(|id| ids.contains(id));
@@ -352,21 +361,27 @@ impl App {
         }
     }
 
-    /// Saves text that is still waiting for its pause.
-    fn flush(&mut self) {
-        self.flush_note();
-        self.flush_analysis();
-        self.flush_step();
+    /// Saves text that is still waiting for its pause. Returns false when that fails: then nothing may happen that
+    /// takes the text off the screen, because it is the only copy.
+    fn flush(&mut self) -> bool {
+        let saved = [self.flush_note(), self.flush_analysis(), self.flush_step()] == [true; 3];
+        if !saved && self.dialog == Dialog::None {
+            self.dialog = Dialog::Unsaved;
+        }
+        saved
     }
 
     /// Select without moving the map, for a click on the map itself.
     fn pick(&mut self, id: Option<&str>) {
         let id = id.map(String::from);
-        self.marked = id.iter().cloned().collect();
-        if self.selected == id {
+        let same = self.selected == id;
+        if !same && !self.flush() {
             return;
         }
-        self.flush();
+        self.marked = id.iter().cloned().collect();
+        if same {
+            return;
+        }
         self.selected = id;
         self.queue = None;
         self.load_selected();
@@ -489,7 +504,10 @@ impl App {
             return;
         }
         // The AI reads the database, so it has to hold what is on screen.
-        self.flush();
+        if !self.flush() {
+            self.queue = None;
+            return;
+        }
         let (db, sender, ctx) = (self.db.clone(), self.sender.clone(), ctx.clone());
         let notes = self.step.notes.clone();
         self.running.push(job.clone());
@@ -497,7 +515,9 @@ impl App {
             let result = match &job {
                 Job::Research(id, kind) => ai_research::start(&db, id, kind).map(|_| Done::Stored),
                 Job::Framework(id, framework) => evaluation::run_framework(&db, id, framework).map(|_| Done::Stored),
-                Job::Step(id, step) => evaluation::draft_step(&db, id, *step, &notes).map(Done::Draft),
+                Job::Step(id, step) => {
+                    evaluation::draft_step(&db, id, *step, &notes).map(|(text, born)| Done::Draft(text, born))
+                }
                 Job::Index => embeddings::index_all(&db).map(|_| Done::Stored),
                 Job::Similar(id) => embeddings::similar(&db, id).map(Done::Similar),
             };
@@ -533,27 +553,33 @@ impl App {
                             self.analysis.data = None;
                         }
                     }
-                    // Stop at the first failure.
-                    let next = match &mut self.queue {
-                        Some((node, rest)) if node == id && done.is_some() && !rest.is_empty() => Some(rest.remove(0)),
-                        _ => None,
-                    };
-                    match next {
-                        Some(framework) => {
-                            self.open_framework(&framework);
-                            self.start(ctx, Job::Framework(id.clone(), framework));
-                        }
-                        None => self.queue = None,
+                    // Another analysis can run at the same time, and has nothing to do with "Run all".
+                    if let Some((_, mut rest)) = self.queue.take_if(|(now, _)| *now == job)
+                        && done.is_some() // Stop at the first failure.
+                        && !rest.is_empty()
+                    {
+                        let next = rest.remove(0);
+                        self.open_framework(&next);
+                        let next = Job::Framework(id.clone(), next);
+                        self.queue = Some((next.clone(), rest));
+                        self.start(ctx, next);
                     }
                 }
-                (Job::Step(id, step), Some(Done::Draft(text))) => {
-                    self.drafts.insert((id.clone(), *step), text);
+                (Job::Step(id, step), Some(Done::Draft(text, born))) => {
+                    let result = db::still_there(&self.conn(), id, born);
+                    if self.check(what, result).is_some() {
+                        self.drafts.insert((id.clone(), *step), text);
+                    }
                 }
-                (Job::Index, Some(_)) => {
-                    self.toast("Every niche is indexed. AI answers now use related niches.", false)
+                (Job::Index, done) => {
+                    self.reload();
+                    if done.is_some() {
+                        self.toast("Every niche is indexed. AI answers now use related niches.", false);
+                    }
                 }
                 (Job::Similar(id), Some(Done::Similar(found))) => {
-                    self.dialog = Dialog::Similar(id.clone(), found);
+                    self.reload();
+                    self.similar = Some(Dialog::Similar(id.clone(), found));
                 }
                 _ => {}
             }
@@ -735,7 +761,7 @@ impl App {
     fn side_panel(&mut self, ui: &mut Ui, side: Side) {
         // In a frame of its own, because content that is too wide would push a panel on the right off the screen.
         let area = ui.available_rect_before_wrap();
-        let inside = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let inside = &mut ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(&self.selected));
         match side {
             Side::Note => self.note_panel(inside),
             Side::Research => self.research_panel(inside),
@@ -759,7 +785,8 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let hidden = tree::folded_into(&self.nodes).len();
                 let folded = if hidden > 0 { format!(", {hidden} folded away") } else { String::new() };
-                ui.label(small(format!("{} niches{folded}", self.nodes.len())).weak());
+                let indexed = if self.indexed > 0 { format!(", {} indexed", self.indexed) } else { String::new() };
+                ui.label(small(format!("{} niches{folded}{indexed}", self.nodes.len())).weak());
                 if let Some(node) = self.selected_node() {
                     ui.add(egui::Label::new(small(format!("{}   ·  ", node.label)).weak()).truncate());
                 }
@@ -819,6 +846,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        if self.dialog == Dialog::None
+            && let Some(similar) = self.similar.take()
+        {
+            self.dialog = similar;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.flush() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.shortcuts(&ctx);
         let p = Palette::of(ui.visuals());
         let bar = Frame::new().fill(p.panel);

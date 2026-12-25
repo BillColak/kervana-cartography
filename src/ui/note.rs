@@ -3,7 +3,7 @@ use super::theme::{Palette, color, strong};
 use super::{App, FIELD, PAUSE, icon_button, small, title};
 use crate::db::{MarketNode, UpdateNodeInput};
 use crate::{notes, tree};
-use eframe::egui::{self, Align, Frame, Key, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Frame, Id, Key, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2};
 use egui_commonmark::CommonMarkViewer;
 use egui_phosphor::regular as ph;
 use std::time::Instant;
@@ -46,21 +46,23 @@ impl App {
         };
     }
 
-    pub(super) fn flush_note(&mut self) {
+    /// These return whether everything is stored. If not, the text stays on screen.
+    pub(super) fn flush_note(&mut self) -> bool {
         self.note.due = None;
         let id = self.note.id.clone();
         let Some(node) = self.node(&id) else {
-            return;
+            return true;
         };
         let name = self.note.name.trim().to_string();
         let label = (!name.is_empty() && name != node.label).then_some(name);
-        let markdown = self.note.changed.then(|| format!("{}{}", self.note.properties, self.note.text));
+        let markdown = self.note.changed.then(|| notes::join_properties(&self.note.properties, &self.note.text));
         if label.is_none() && markdown.is_none() {
-            return;
+            return true;
         }
         let saved = self.change(&id, UpdateNodeInput { label, markdown, ..Default::default() });
         self.note.failed = !saved;
         self.note.changed &= !saved;
+        saved
     }
 
     pub(super) fn note_panel(&mut self, ui: &mut Ui) {
@@ -92,6 +94,7 @@ impl App {
             let (dot, _) = ui.allocate_exact_size(vec2(12.0, 28.0), egui::Sense::hover());
             ui.painter().circle_filled(dot.center(), 5.5, color(&node.color));
             let name = TextEdit::multiline(&mut self.note.name).desired_rows(1).font(strong(17.0)).frame(Frame::new());
+            let name = name.id(Id::new(("name", &node.id)));
             let name = ui.add(name.desired_width(ui.available_width() - 10.0)).on_hover_text("Rename this niche");
             name.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Name"));
             if name.changed() {
@@ -115,7 +118,7 @@ impl App {
             // A copy: following a link saves the note first, which needs the text in its place.
             let mut text = self.note.text.clone();
             let hint = "Write in Markdown. [[Name]] links to another niche.";
-            let changed = self.markdown_editor(ui, "Note", &mut text, hint);
+            let changed = self.markdown_editor(ui, "Note", Id::new(("note", &node.id)), &mut text, hint);
             // Following a link in the preview has already loaded another note.
             if self.note.id != node.id {
                 return;
@@ -219,7 +222,13 @@ impl App {
         });
         ui.spacing_mut().slider_width = ui.available_width() - 14.0;
         let slider = egui::Slider::new(&mut self.note.score, 0.0..=100.0).step_by(1.0).show_value(false);
-        let slider = ui.add(slider);
+        let slider = ui
+            .scope(|ui| {
+                // The track has no outline, so the colour of a field would hide it.
+                ui.visuals_mut().widgets.inactive.bg_fill = Palette::of(ui.visuals()).border;
+                ui.add(slider)
+            })
+            .inner;
         slider.widget_info(|| egui::WidgetInfo::slider(true, self.note.score, "Validation score"));
         if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
             self.change(&node.id, UpdateNodeInput { validation_score: Some(self.note.score), ..Default::default() });
@@ -282,8 +291,9 @@ impl App {
     }
 
     /// Markdown on the left and the finished page on the right, or one of the two where there is no room for both.
-    /// Returns whether the text changed.
-    pub(super) fn markdown_editor(&mut self, ui: &mut Ui, name: &str, text: &mut String, hint: &str) -> bool {
+    /// Returns whether the text changed. The id is different for every text: undo belongs to the id, so a shared one
+    /// would bring back the text of another niche.
+    pub(super) fn markdown_editor(&mut self, ui: &mut Ui, name: &str, id: Id, text: &mut String, hint: &str) -> bool {
         let both = ui.available_width() >= 620.0;
         ui.horizontal(|ui| {
             title(ui, name);
@@ -300,7 +310,7 @@ impl App {
             }
         });
         let edit = |ui: &mut Ui, text: &mut String| {
-            let edit = TextEdit::multiline(text).hint_text(hint).margin(Margin::same(12));
+            let edit = TextEdit::multiline(text).id(id).hint_text(hint).margin(Margin::same(12));
             let edit = ui.add(edit.desired_width(f32::INFINITY).desired_rows(14));
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Text of {name}")));
             edit.changed()

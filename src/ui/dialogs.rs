@@ -4,7 +4,7 @@ use super::theme::{Palette, color, strong};
 use super::{App, FIELD, Job, check, notice, primary, small, title};
 use crate::ai::service;
 use crate::db::{self, CreateNodeInput, UpdateNodeInput};
-use crate::{evaluate, export, import, notes, tree};
+use crate::{evaluate, export, import, notes, seed, tree};
 use eframe::egui::{
     self, Align, Button, ComboBox, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke, TextEdit,
     Ui, vec2,
@@ -24,6 +24,8 @@ pub enum Dialog {
     Similar(String, Vec<(String, f64)>),
     /// An analysis the user changed by hand.
     RunAgain(Job),
+    /// Text that could not be stored, and is still on screen.
+    Unsaved,
     Keys,
 }
 
@@ -121,17 +123,19 @@ impl App {
     }
 
     pub(super) fn ask_import(&mut self) {
-        let starter = |n: &crate::db::MarketNode| {
-            let known = ["root", "health", "wealth", "relationships"].contains(&n.id.as_str());
-            known && n.updated_at == n.created_at && n.fit_score.is_none()
-        };
+        if !self.flush() {
+            return;
+        }
         // An untouched starter map is the one thing an import should replace without being asked.
-        let replace = self.nodes.iter().all(starter);
+        let result = seed::untouched(&self.conn());
+        let replace = self.check("Can't read the map", result).unwrap_or(false);
         self.dialog = Dialog::Import(Import { vault: self.vault.clone(), replace, ..Default::default() });
     }
 
     pub(super) fn export_vault(&mut self) {
-        self.flush();
+        if !self.flush() {
+            return;
+        }
         let Some(vault) = rfd::FileDialog::new().set_directory(&self.vault).pick_folder() else {
             return;
         };
@@ -142,7 +146,9 @@ impl App {
     }
 
     pub(super) fn export_file(&mut self) {
-        self.flush();
+        if !self.flush() {
+            return;
+        }
         let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]).set_file_name("market-map.md");
         let Some(path) = dialog.save_file() else {
             return;
@@ -180,6 +186,22 @@ impl App {
                             self.start(ctx, job.clone());
                         }
                         answer.is_some()
+                    }
+                    Dialog::Unsaved => {
+                        ui.heading("Your last change isn't saved");
+                        let text = "It is still on screen, so nothing is lost yet. Copy it somewhere safe or try again. \
+                                    You can also discard it, which brings back what was saved before.";
+                        ui.add(Label::new(text).wrap());
+                        ui.add_space(12.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let keep = ui.add(primary("Keep it")).clicked();
+                            let discard = ui.button("Discard my change").clicked();
+                            if discard {
+                                self.load_selected();
+                            }
+                            keep || discard
+                        })
+                        .inner
                     }
                     Dialog::Keys => keys_dialog(ui),
                 };
@@ -286,9 +308,8 @@ impl App {
         let text = format!("This deletes {what}{under}. Notes and results go too. This can't be undone.");
         ui.add(Label::new(text).wrap());
         let answer = buttons(ui, "Delete", true);
-        if answer == Some(true) {
-            // What is on screen may belong to a niche that is about to go.
-            self.flush();
+        // What is on screen may belong to a niche that stays.
+        if answer == Some(true) && self.flush() {
             let result = ids.iter().try_for_each(|id| db::delete_node(&self.conn(), id));
             self.check("Could not delete", result);
             self.reload();
@@ -400,7 +421,9 @@ impl App {
 
     /// Returns what happened, in words.
     pub fn import(&mut self, canvas: &str, vault: &str, replace: bool, ctx: &egui::Context) -> Result<String, String> {
-        self.flush();
+        if !self.flush() {
+            return Err("Your last change isn't saved yet, so nothing was imported.".into());
+        }
         let text = std::fs::read_to_string(canvas).map_err(|e| format!("Can't read the canvas: {e}"))?;
         let r = import::import(&self.conn(), &text, Path::new(vault), replace)?;
         self.vault = vault.into();
@@ -411,6 +434,8 @@ impl App {
         let open: Vec<String> = top.iter().copied().chain(second).map(|n| n.id.clone()).collect();
         self.open.extend(open);
         if replace {
+            // Written for the texts that were here before.
+            self.drafts.clear();
             // Cards are taller here than in Obsidian.
             self.tidy(ctx);
         }

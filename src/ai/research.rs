@@ -12,7 +12,7 @@ pub fn get_rag_context(conn: &Connection, node_id: &str) -> String {
     let Some(emb) = embeddings::get_embedding(conn, node_id) else {
         return String::new();
     };
-    embeddings::retrieve_context(conn, &emb.embedding, node_id, 5, 0.3)
+    embeddings::retrieve_context(conn, &emb, 5, 0.3)
         .iter()
         .map(|c| format!("[Relevance: {:.0}%]\n{}", c.score * 100.0, c.content))
         .collect::<Vec<_>>()
@@ -126,12 +126,14 @@ fn save_job(conn: &Connection, node_id: &str, job_type: &str, result: &str) -> R
 
 /// Runs to the end before returning. Failures come back as errors and leave nothing behind.
 pub fn start(db: &Mutex<Connection>, node_id: &str, job_type: &str) -> Result<(), String> {
-    let (system, user) = {
+    let ((system, user), born) = {
         let conn = db.lock().unwrap();
-        build_prompts(&conn, &db::get_node(&conn, node_id)?, job_type)?
+        let node = db::get_node(&conn, node_id)?;
+        (build_prompts(&conn, &node, job_type)?, node.created_at)
     };
     let reply = service::chat(&system, &user, true)?;
     let conn = db.lock().unwrap();
+    db::still_there(&conn, node_id, born)?;
     let result = apply_result(&conn, node_id, job_type, &reply.text)?;
     save_job(&conn, node_id, job_type, &result)
 }

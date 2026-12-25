@@ -110,7 +110,7 @@ pub fn similar(db: &Mutex<Connection>, node_id: &str) -> Result<Vec<(String, f64
     index_one(db, &EmbeddingService::new()?, node_id)?;
     let conn = db.lock().unwrap();
     let own = get_embedding(&conn, node_id).ok_or("The niche was not indexed")?;
-    Ok(find_similar(&conn, &own.embedding, node_id, 5))
+    Ok(find_similar(&conn, &own, 5))
 }
 
 // ─── Content hashing (to skip re-embedding unchanged nodes) ───
@@ -264,20 +264,15 @@ pub fn get_embedding_stats(conn: &Connection) -> (usize, usize) {
     (embedded_nodes, total_nodes)
 }
 
-/// Find top-K most similar nodes to a query embedding, excluding a specific node
-pub fn find_similar(
-    conn: &Connection,
-    query_embedding: &[f32],
-    exclude_node_id: &str,
-    top_k: usize,
-) -> Vec<(String, f64)> {
+/// The nodes most like this one. Only those indexed by the same model: other numbers mean something else.
+pub fn find_similar(conn: &Connection, own: &NodeEmbedding, top_k: usize) -> Vec<(String, f64)> {
     let all = get_all_embeddings(conn);
 
     let mut scored: Vec<(String, f64)> = all
         .iter()
-        .filter(|e| e.node_id != exclude_node_id)
+        .filter(|e| e.node_id != own.node_id && e.model == own.model && e.dimensions == own.dimensions)
         .map(|e| {
-            let sim = cosine_similarity(query_embedding, &e.embedding);
+            let sim = cosine_similarity(&own.embedding, &e.embedding);
             (e.node_id.clone(), sim)
         })
         .collect();
@@ -287,15 +282,9 @@ pub fn find_similar(
     scored
 }
 
-/// Retrieve context for RAG: embed query, find similar nodes, return their content
-pub fn retrieve_context(
-    conn: &Connection,
-    query_embedding: &[f32],
-    exclude_node_id: &str,
-    top_k: usize,
-    min_score: f64,
-) -> Vec<RetrievedContext> {
-    let similar = find_similar(conn, query_embedding, exclude_node_id, top_k);
+/// Retrieve context for RAG: find similar nodes, return their content
+pub fn retrieve_context(conn: &Connection, own: &NodeEmbedding, top_k: usize, min_score: f64) -> Vec<RetrievedContext> {
+    let similar = find_similar(conn, own, top_k);
 
     similar
         .into_iter()
@@ -520,10 +509,15 @@ mod tests {
         .unwrap();
 
         // Query similar to n1's embedding, excluding n1
-        let results = find_similar(&conn, &[1.0, 0.0, 0.0], "n1", 2);
+        let own = get_embedding(&conn, "n1").unwrap();
+        let results = find_similar(&conn, &own, 2);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].0, "n2"); // n2 is most similar
         assert!(results[0].1 > results[1].1); // n2 score > n3 score
+
+        // Left over from before the model was changed.
+        conn.execute("UPDATE node_embeddings SET model = 'older' WHERE node_id = 'n2'", []).unwrap();
+        assert_eq!(find_similar(&conn, &own, 2)[0].0, "n3");
     }
 
     #[test]

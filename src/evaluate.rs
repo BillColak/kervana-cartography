@@ -110,8 +110,12 @@ pub fn score(framework: &str, d: &Value) -> Result<f64, String> {
         "vrio" => {
             let mut best: f64 = 0.0;
             for r in non_empty(d, "resources")? {
-                let yes = |key: &str| r.get(key).and_then(Value::as_bool).unwrap_or(false);
-                best = best.max(match (yes("valuable"), yes("rare"), yes("inimitable"), yes("organized")) {
+                let yes = |key: &str| {
+                    r.get(key)
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| format!("\"{key}\" is missing or not true or false"))
+                };
+                best = best.max(match (yes("valuable")?, yes("rare")?, yes("inimitable")?, yes("organized")?) {
                     (false, ..) => 10.0,
                     (true, false, ..) => 40.0,
                     (true, true, false, _) => 65.0,
@@ -175,11 +179,13 @@ pub fn score(framework: &str, d: &Value) -> Result<f64, String> {
                 "keyMetrics",
                 "unfairAdvantage",
             ];
-            let filled = BLOCKS
-                .iter()
-                .filter(|b| d.get(**b).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()))
-                .count();
-            filled as f64 / 9.0 * 100.0
+            let blocks = d.as_object().ok_or("it is not a canvas")?;
+            let mut filled = 0.0;
+            for value in BLOCKS.iter().filter_map(|b| blocks.get(*b)) {
+                let text = value.as_str().ok_or("a block is not a text")?;
+                filled += if text.trim().is_empty() { 0.0 } else { 1.0 };
+            }
+            filled / 9.0 * 100.0
         }
         _ => return Err(format!("Unknown framework: {framework}")),
     };
@@ -453,10 +459,15 @@ pub fn run_framework(db: &Mutex<Connection>, node_id: &str, framework: &str) -> 
 Return ONLY valid JSON in this shape. \"summary\" is 2-3 plain sentences with the conclusion.\n{}",
         shape(framework)
     );
-    let user = niche_context(&db.lock().unwrap(), node_id)?;
+    let (user, born) = {
+        let conn = db.lock().unwrap();
+        (niche_context(&conn, node_id)?, db::get_node(&conn, node_id)?.created_at)
+    };
     let reply = service::chat(&system, &user, true)?;
     let data = service::parse_json(&reply.text)?;
-    save_result(&db.lock().unwrap(), node_id, framework, &data, &reply.model)
+    let conn = db.lock().unwrap();
+    db::still_there(&conn, node_id, born)?;
+    save_result(&conn, node_id, framework, &data, &reply.model)
         .map_err(|e| format!("The AI's {name} answer could not be used: {e}. Try again."))
 }
 
@@ -469,10 +480,14 @@ pub fn save_founder(conn: &Connection, profile: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns a draft without saving it, so it can never overwrite text the founder wrote.
-pub fn draft_step(db: &Mutex<Connection>, node_id: &str, step: i64, notes: &str) -> Result<String, String> {
-    let (system, user) = step_prompt(&db.lock().unwrap(), node_id, step, notes)?;
-    Ok(service::chat(&system, &user, false)?.text)
+/// Returns a draft without saving it, so it can never overwrite text the founder wrote. Comes with the
+/// `created_at` of the niche it was written for.
+pub fn draft_step(db: &Mutex<Connection>, node_id: &str, step: i64, notes: &str) -> Result<(String, i64), String> {
+    let ((system, user), born) = {
+        let conn = db.lock().unwrap();
+        (step_prompt(&conn, node_id, step, notes)?, db::get_node(&conn, node_id)?.created_at)
+    };
+    Ok((service::chat(&system, &user, false)?.text, born))
 }
 
 #[cfg(test)]
@@ -532,6 +547,11 @@ mod tests {
             score("swot", &json!({"strengths": [], "weaknesses": [], "opportunities": [], "threats": []})).is_err()
         );
         assert!(score("nope", &json!({})).is_err());
+        // These have fields the user can change, which needs them to be what they should be.
+        assert!(score("vrio", &json!({"resources": ["Experience"]})).is_err());
+        assert!(score("vrio", &json!({"resources": [{"valuable": "yes"}]})).is_err());
+        assert!(score("lean-canvas", &json!(["Falls"])).is_err());
+        assert!(score("lean-canvas", &json!({"problem": ["Falls", "Fear"]})).is_err());
     }
 
     #[test]

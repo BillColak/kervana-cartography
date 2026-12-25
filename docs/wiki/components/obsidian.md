@@ -15,9 +15,14 @@ sources: [src/import.rs, src/export.rs, src/ui/dialogs.rs]
   New niches go next to their parent, or below the map, never on top of cards that are already there.
 - **Import, replacing:** the map becomes equal to the canvas. Niches that aren't in it are deleted. The others take over
   its text but keep their evaluations, research and plans, because a canvas can't hold those. It is one transaction, so
-  if it fails nothing is lost. The map is laid out again afterwards, because cards are taller here than in Obsidian.
-- Paths that lead out of the vault are not read. A connection that would close a circle is left out.
+  if it fails nothing is lost. It doesn't start when a note can't be read, because a wrong vault folder would trade real
+  work for empty boxes. The map is laid out again afterwards, because cards are taller here than in Obsidian.
+- "Replace everything" is only ticked from the start while the map is the untouched starter map (`seed::untouched`).
+- Paths and links that lead out of the vault are not read. A connection that would close a circle is left out.
 - Tags, pain points and audiences are read from the notes. Colours follow the canvas.
 - **Export:** `Kervana Export <date and time>/` with one note per niche, evaluations and accepted steps included, and
-  `Market Map.canvas`. Tags, pain points and audiences added in the app are written into the note.
+  `Market Map.canvas`. Results stand between two marks (`%% kervana-results %%` and `%% kervana-results-end %%`). An import
+  skips what is between them and keeps what you wrote around them. Exports from before 25 December 2026 have no end mark, so
+  text below their results is not imported. The canvas also holds each niche's real name, because a file name can't have
+  every character. Tags, pain points and audiences added in the app are written into the note.
 - **An export is not a full backup.** Evaluations go along as text only. To back up everything, copy `kervana.db`.
