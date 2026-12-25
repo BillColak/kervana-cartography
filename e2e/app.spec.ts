@@ -1,264 +1,146 @@
-import { test, expect } from "@playwright/test";
-import { TAURI_MOCK_SCRIPT } from "./tauri-mock";
+import { type Page, expect, test } from "@playwright/test";
+import { mockTauri } from "./tauri-mock";
+
+const card = (page: Page, label: string) => page.locator(".react-flow__node", { hasText: label });
+const mode = (page: Page, name: string) =>
+  page.getByRole("navigation", { name: "Mode" }).getByRole("button", { name }).click();
+const pick = async (page: Page, label: string) => {
+  await page.getByPlaceholder("Search nodes...").fill(label);
+  await page.getByRole("button", { name: label }).last().click();
+};
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(TAURI_MOCK_SCRIPT);
+  await page.addInitScript(mockTauri);
   await page.goto("/");
-  await page.waitForSelector(".react-flow", { timeout: 10000 });
+  await expect(page.locator(".react-flow__node")).toHaveCount(4);
 });
 
-// ─── App Shell ───
-
-test.describe("App Shell", () => {
-  test("renders toolbar buttons", async ({ page }) => {
-    await expect(page.locator("button", { hasText: "Add Node" })).toBeVisible();
-    await expect(page.locator("button", { hasText: "Fit View" })).toBeVisible();
-    await expect(page.locator("button", { hasText: "Auto Layout" })).toBeVisible();
-    await expect(page.locator("button", { hasText: "Export" })).toBeVisible();
-    await expect(page.locator("button", { hasText: "Embed All" })).toBeVisible();
+test.describe("Explore", () => {
+  test("shows the map with its connections", async ({ page }) => {
+    await expect(page.locator(".react-flow__edge")).toHaveCount(3);
+    await expect(page.getByText("AI: mock")).toBeVisible();
   });
 
-  test("renders status bar", async ({ page }) => {
-    await expect(page.locator("text=AI:")).toBeVisible();
-    await expect(page.locator("text=RAG:")).toBeVisible();
+  test("folds and unfolds a branch", async ({ page }) => {
+    await card(page, "Fitness").getByLabel("Fold this branch").click();
+    await expect(card(page, "Sleep")).toHaveCount(0);
+    await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+    await card(page, "Fitness").getByLabel("Unfold 1 niches").click();
+    await expect(card(page, "Sleep")).toBeVisible();
   });
 
-  test("renders canvas with 4 seed nodes", async ({ page }) => {
-    const flowNodes = page.locator(".react-flow__node");
-    await expect(flowNodes).toHaveCount(4);
+  test("adds a niche under the selected one", async ({ page }) => {
+    await card(page, "Sleep Optimization").click();
+    await page.getByRole("button", { name: "Add Node" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox").first().fill("Meal kits");
+    await dialog
+      .getByRole("button", { name: /add|create/i })
+      .last()
+      .click();
+    await expect(card(page, "Meal kits")).toBeVisible();
+    await expect(page.locator(".react-flow__edge")).toHaveCount(4);
   });
 
-  test("renders edges", async ({ page }) => {
-    await expect(page.locator(".react-flow__edge").first()).toBeVisible();
+  test("deletes a branch after asking", async ({ page }) => {
+    page.on("dialog", (d) => d.accept());
+    await card(page, "Fitness").click({ button: "right" });
+    await page.getByRole("menuitem", { name: /delete/i }).click();
+    await expect(page.locator(".react-flow__node")).toHaveCount(2);
   });
 
-  test("view toggle buttons exist", async ({ page }) => {
-    await expect(page.locator("button", { hasText: "Canvas" })).toBeVisible();
-    await expect(page.locator("button", { hasText: "Split" })).toBeVisible();
+  test("dark mode", async ({ page }) => {
+    await page.getByLabel("Dark mode").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.getByLabel("Light mode").click();
+    await expect(page.locator("html")).not.toHaveClass(/dark/);
   });
 });
 
-// ─── Canvas ───
+test.describe("Notes", () => {
+  test("opens with a double click and shows the details", async ({ page }) => {
+    await card(page, "Fitness").dblclick();
+    await expect(page.getByText("Expensive gym memberships")).toBeVisible();
+    await expect(page.getByText("Adults 20-40")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fitness", exact: true })).toBeVisible();
+  });
 
-test.describe("Canvas", () => {
-  test("seed node labels visible", async ({ page }) => {
-    for (const label of ["Health & Wellness", "Fitness & Exercise", "Nutrition & Diet", "Sleep Optimization"]) {
-      await expect(page.locator(".react-flow__node", { hasText: label })).toBeVisible();
+  test("keeps the last words when you switch niches at once", async ({ page }) => {
+    await card(page, "Sleep").dblclick();
+    await page.locator("[role=textbox][data-slate-editor]").click();
+    await page.keyboard.type("# Naps");
+    await pick(page, "Nutrition & Diet");
+    await pick(page, "Sleep Optimization");
+    await expect(page.getByRole("heading", { name: "Naps" })).toBeVisible();
+  });
+});
+
+test.describe("Evaluate", () => {
+  test("asks for a profile once", async ({ page }) => {
+    await mode(page, "Evaluate");
+    await page.getByRole("button", { name: "Fill in your profile" }).click();
+    await page.getByLabel("What can you build or do?").fill("Rust\n\nDesign");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("button", { name: "Fill in your profile" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Your profile" }).click();
+    await expect(page.getByLabel("What can you build or do?")).toHaveValue("Rust\nDesign");
+  });
+
+  test("runs an analysis, follows an edit and ranks the niche first", async ({ page }) => {
+    await pick(page, "Sleep Optimization");
+    await mode(page, "Evaluate");
+    await page.getByRole("button", { name: /Porter/ }).click();
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.getByText("An even fight.")).toBeVisible();
+    await expect(page.getByLabel("Founder-market fit")).toContainText("50/100");
+
+    await page.getByLabel("Rivalry", { exact: true }).fill("2");
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("Founder-market fit")).toContainText("60/100");
+    await expect(page.getByText("Edited by you")).toBeVisible();
+
+    await page.getByRole("button", { name: "All niches" }).click();
+    await expect(page.getByRole("row").nth(1)).toContainText("Sleep Optimization");
+  });
+
+  test("says so when an analysis fails", async ({ page }) => {
+    await pick(page, "Sleep Optimization");
+    await mode(page, "Evaluate");
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(page.getByText(/could not be read/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
+  });
+});
+
+test.describe("Execute", () => {
+  test("drafts, accepts and flags later steps when an earlier one changes", async ({ page }) => {
+    await pick(page, "Sleep Optimization");
+    await mode(page, "Execute");
+    const steps = page.getByRole("navigation", { name: "Steps" });
+
+    for (const step of [1, 2]) {
+      await page.getByRole("button", { name: "Draft with AI" }).click();
+      await expect(page.locator("[role=textbox][data-slate-editor]")).toContainText(
+        `Drafted text for step ${step}.`,
+      );
+      await page.getByRole("button", { name: "Accept and continue" }).click();
     }
-  });
+    await expect(steps).toContainText("2 of 24 accepted");
 
-  test("click node selects it", async ({ page }) => {
-    await page.locator(".react-flow__node", { hasText: "Fitness" }).click();
-    await page.waitForTimeout(200);
-  });
+    // A second draft is offered, not forced.
+    await steps.getByRole("button").first().click();
+    await page.locator("[role=textbox][data-slate-editor]").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Mine");
+    await expect(steps.getByRole("button").nth(1)).toContainText("check");
+    await page.getByRole("button", { name: "Draft with AI" }).click();
+    await expect(page.locator("[role=textbox][data-slate-editor]")).toContainText("Mine");
+    await page.getByRole("button", { name: "Replace mine" }).click();
+    await expect(page.locator("[role=textbox][data-slate-editor]")).not.toContainText("Mine");
 
-  test("double-click opens editor", async ({ page }) => {
-    await page.locator(".react-flow__node", { hasText: "Fitness" }).dblclick();
-    await page.waitForTimeout(500);
-    await expect(page.locator("h3", { hasText: "Fitness & Exercise" })).toBeVisible();
-  });
-
-  test("fit view works", async ({ page }) => {
-    await page.locator("button", { hasText: "Fit View" }).click();
-    await page.waitForTimeout(300);
-  });
-
-  test("auto layout works", async ({ page }) => {
-    await page.locator("button", { hasText: "Auto Layout" }).click();
-    await page.waitForTimeout(300);
-  });
-
-  test("snap grid toggle", async ({ page }) => {
-    const toggle = page.locator("text=/Grid (ON|OFF)/");
-    await toggle.click();
-    await page.waitForTimeout(200);
-  });
-
-  test("info panel shows node count", async ({ page }) => {
-    await expect(page.locator("text=4 nodes").first()).toBeVisible();
-  });
-});
-
-// ─── Sidebar ───
-
-test.describe("Sidebar", () => {
-  test("toggle sidebar", async ({ page }) => {
-    const btn = page.locator("button", { hasText: /Sidebar/ });
-    await btn.click();
-    await page.waitForTimeout(300);
-    await btn.click();
-    await page.waitForTimeout(300);
-  });
-});
-
-// ─── Search ───
-
-test.describe("Search", () => {
-  test("search finds nodes", async ({ page }) => {
-    await page.getByPlaceholder("Search nodes...").fill("Fitness");
-    await page.waitForTimeout(500);
-    await expect(page.locator("button", { hasText: "Fitness & Exercise" })).toBeVisible();
-  });
-
-  test("click result selects node", async ({ page }) => {
-    await page.getByPlaceholder("Search nodes...").fill("Nutrition");
-    await page.waitForTimeout(500);
-    await page.locator("button", { hasText: "Nutrition & Diet" }).click();
-  });
-});
-
-// ─── Editor Panel ───
-
-test.describe("Editor Panel", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.locator(".react-flow__node", { hasText: "Fitness" }).dblclick();
-    await page.waitForTimeout(600);
-  });
-
-  test("shows header info", async ({ page }) => {
-    await expect(page.locator("h3", { hasText: "Fitness & Exercise" })).toBeVisible();
-  });
-
-  test("shows pain points", async ({ page }) => {
-    await expect(page.locator("text=Expensive gym memberships")).toBeVisible();
-  });
-
-  test("shows audiences", async ({ page }) => {
-    await expect(page.locator("text=Adults 20-40")).toBeVisible();
-  });
-
-  test("shows research status", async ({ page }) => {
-    await expect(page.locator("text=Research Status")).toBeVisible();
-  });
-
-  test("shows competition level", async ({ page }) => {
-    await expect(page.locator("text=Competition Level")).toBeVisible();
-  });
-
-  test("shows validation score", async ({ page }) => {
-    await expect(page.locator("text=Validation Score")).toBeVisible();
-  });
-
-  test("close button works", async ({ page }) => {
-    await page.locator("button", { hasText: "✕" }).click();
-    await page.waitForTimeout(300);
-  });
-
-  test("add pain point", async ({ page }) => {
-    await page.getByPlaceholder("Add pain point...").fill("Time constraints");
-    await page.getByPlaceholder("Add pain point...").press("Enter");
-    await page.waitForTimeout(600);
-    await expect(page.locator("text=Time constraints")).toBeVisible();
-  });
-
-  test("add audience", async ({ page }) => {
-    await page.getByPlaceholder("Add audience...").fill("College students");
-    await page.getByPlaceholder("Add audience...").press("Enter");
-    await page.waitForTimeout(600);
-    await expect(page.locator("text=College students")).toBeVisible();
-  });
-});
-
-// ─── Rich Text Editor ───
-
-test.describe("Plate.js Editor", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.locator(".react-flow__node", { hasText: "Sleep" }).dblclick();
-    await page.waitForTimeout(600);
-  });
-
-  test("editor mounted", async ({ page }) => {
-    await expect(page.locator("[data-slate-editor]")).toBeVisible();
-  });
-
-  test("type text", async ({ page }) => {
-    await page.locator("[data-slate-editor]").click();
-    await page.keyboard.type("Hello world");
-    await expect(page.locator("text=Hello world")).toBeVisible();
-  });
-
-  test("bold (Ctrl+B)", async ({ page }) => {
-    await page.locator("[data-slate-editor]").click();
-    await page.keyboard.press("Control+b");
-    await page.keyboard.type("bold");
-    await expect(page.locator("text=bold")).toBeVisible();
-  });
-
-  test("italic (Ctrl+I)", async ({ page }) => {
-    await page.locator("[data-slate-editor]").click();
-    await page.keyboard.press("Control+i");
-    await page.keyboard.type("italic");
-    await expect(page.locator("text=italic")).toBeVisible();
-  });
-
-  test("heading shortcut (#)", async ({ page }) => {
-    await page.locator("[data-slate-editor]").click();
-    await page.keyboard.type("# Heading");
-    await expect(page.locator("h1", { hasText: "Heading" })).toBeVisible();
-  });
-
-  test("h2 shortcut (##)", async ({ page }) => {
-    await page.locator("[data-slate-editor]").click();
-    await page.keyboard.type("## Sub");
-    await expect(page.locator("h2", { hasText: "Sub" })).toBeVisible();
-  });
-
-  test("bullet list (-)", async ({ page }) => {
-    await page.locator("[data-slate-editor]").click();
-    await page.keyboard.type("- item");
-    await expect(page.locator("text=item")).toBeVisible();
-  });
-});
-
-// ─── Dark Mode ───
-
-test.describe("Dark Mode", () => {
-  test("toggle on adds dark class", async ({ page }) => {
-    const btn = page.locator("button").filter({ has: page.locator("svg.lucide-moon, svg.lucide-sun") }).first();
-    await btn.click();
-    expect(await page.locator("html").getAttribute("class")).toContain("dark");
-  });
-
-  test("toggle off removes dark class", async ({ page }) => {
-    const btn = page.locator("button").filter({ has: page.locator("svg.lucide-moon, svg.lucide-sun") }).first();
-    await btn.click();
-    await btn.click();
-    expect((await page.locator("html").getAttribute("class")) || "").not.toContain("dark");
-  });
-});
-
-// ─── Toolbar Actions ───
-
-test.describe("Toolbar Actions", () => {
-  test("embed all", async ({ page }) => {
-    await page.locator("button", { hasText: "Embed All" }).click();
-    await page.waitForTimeout(500);
-    await expect(page.locator("button", { hasText: "Embed All" })).toBeEnabled();
-  });
-
-  test("stats panel", async ({ page }) => {
-    await page.locator("button", { hasText: "Stats" }).click();
-    await page.waitForTimeout(500);
-    await expect(page.locator("text=/Research Coverage/i")).toBeVisible();
-  });
-
-  test("research panel", async ({ page }) => {
-    await page.locator(".react-flow__node").first().click();
-    await page.locator("button", { hasText: "Research" }).click();
-    await page.waitForTimeout(500);
-  });
-
-  test("export button", async ({ page }) => {
-    await page.locator("button", { hasText: "Export" }).click();
-  });
-});
-
-// ─── Stats Panel ───
-
-test.describe("Stats Panel", () => {
-  test("shows stats data", async ({ page }) => {
-    await page.locator("button", { hasText: "Stats" }).click();
-    await page.waitForTimeout(500);
-    await expect(page.locator("text=/Research Coverage/i")).toBeVisible();
+    await steps.getByRole("button").nth(1).click();
+    await expect(page.getByText(/Step 1 changed after you accepted/)).toBeVisible();
+    await page.getByRole("button", { name: "Accept again and continue" }).click();
+    await expect(steps.getByText("check")).toHaveCount(0);
   });
 });

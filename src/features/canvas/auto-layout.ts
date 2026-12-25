@@ -1,21 +1,23 @@
-import type { MarketNodeData } from "@/types/market";
 import dagre from "@dagrejs/dagre";
 import type { Edge, Node } from "@xyflow/react";
 
 const NODE_WIDTH = 200;
 const NODE_HEIGHT = 80;
 
-export function getLayoutedElements(
-  nodes: Node<MarketNodeData>[],
+/** Uses each node's real size once it has been drawn, so tall nodes don't overlap the next row. */
+export function getLayoutedElements<T extends Node>(
+  nodes: T[],
   edges: Edge[],
-  direction: "TB" | "LR" = "TB",
-): { nodes: Node<MarketNodeData>[]; edges: Edge[] } {
+  direction: "TB" | "LR" = "LR",
+): { nodes: T[]; edges: Edge[] } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: direction, nodesep: 80, ranksep: 120, marginx: 50, marginy: 50 });
+  g.setGraph({ rankdir: direction, nodesep: 24, ranksep: 100, marginx: 50, marginy: 50 });
 
+  const width = (n: T) => n.measured?.width ?? NODE_WIDTH;
+  const height = (n: T) => n.measured?.height ?? NODE_HEIGHT;
   for (const node of nodes) {
-    g.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+    g.setNode(node.id, { width: width(node), height: height(node) });
   }
 
   for (const edge of edges) {
@@ -29,8 +31,8 @@ export function getLayoutedElements(
     return {
       ...node,
       position: {
-        x: nodeWithPosition.x - NODE_WIDTH / 2,
-        y: nodeWithPosition.y - NODE_HEIGHT / 2,
+        x: nodeWithPosition.x - width(node) / 2,
+        y: nodeWithPosition.y - height(node) / 2,
       },
     };
   });

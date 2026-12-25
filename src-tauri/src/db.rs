@@ -475,7 +475,7 @@ pub fn search_nodes(conn: &Connection, query: &str) -> Result<Vec<MarketNode>, S
             "SELECT nodes.* FROM nodes
              JOIN nodes_fts ON nodes.rowid = nodes_fts.rowid
              WHERE nodes_fts MATCH ?1
-             ORDER BY rank",
+             ORDER BY bm25(nodes_fts, 0, 20, 1)", // a match in the name beats one in the text
         )
         .map_err(|e| e.to_string())?;
 
@@ -737,6 +737,11 @@ mod tests {
             assert_eq!(search_nodes(&conn, q).unwrap().len(), 0, "{q}");
         }
         assert_eq!(search_nodes(&conn, "heal").unwrap().len(), 1);
+
+        let markdown = Some("Health. Health and more health.".into());
+        update_node(&conn, "wealth", &UpdateNodeInput { markdown, ..Default::default() }).unwrap();
+        let ids: Vec<_> = search_nodes(&conn, "health").unwrap().into_iter().map(|n| n.id).collect();
+        assert_eq!(ids, ["health", "wealth"]);
     }
 
     #[test]

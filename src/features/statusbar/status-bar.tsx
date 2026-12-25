@@ -1,16 +1,21 @@
-import { useStore } from "@/lib/store";
-import { useResearchStore } from "@/lib/research-store";
+import type { EmbeddingStatus } from "@/actions/embeddings";
+import { getEmbeddingStatus } from "@/actions/embeddings";
 import { useErrorStore } from "@/lib/error-store";
+import { useEvaluateStore } from "@/lib/evaluate-store";
+import { countWords } from "@/lib/notes";
+import { useResearchStore } from "@/lib/research-store";
+import { useStore } from "@/lib/store";
+import { pathTo } from "@/lib/tree";
 import { cn } from "@/lib/utils";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
   AlertCircle,
   CheckCircle2,
-  Database,
   Circle,
   Clock,
+  Database,
   FileText,
-  GitBranch,
   Layers,
   Loader2,
   Network,
@@ -18,29 +23,25 @@ import {
   Tag,
   Target,
   Users,
-  Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import type { EmbeddingStatus } from "@/actions/embeddings";
-import { getEmbeddingStatus } from "@/actions/embeddings";
+import { useEffect, useMemo, useState } from "react";
 
 interface AiProviderInfo {
   provider: string | null;
   available: boolean;
-  hint?: string;
 }
 
 export function StatusBar() {
-  const { nodes, edges, selectedNodeId, view } = useStore();
-  const activeJobs = useResearchStore((s) => s.activeJobs);
+  const { nodes, selectedNodeId } = useStore();
+  const runningJobs =
+    useResearchStore((s) => Object.keys(s.running).length) +
+    useEvaluateStore((s) => s.running.length);
   const [aiProvider, setAiProvider] = useState<AiProviderInfo | null>(null);
   const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatus | null>(null);
-  const [saveState, setSaveState] = useState<"saved" | "saving" | "idle">("idle");
-  const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const pushError = useErrorStore((s) => s.pushError);
 
-  // Check AI provider on mount
+  // Checked again after each AI call: a refused key makes the app switch to the next one.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runningJobs is the trigger
   useEffect(() => {
     invoke<AiProviderInfo>("get_ai_provider")
       .then(setAiProvider)
@@ -48,10 +49,7 @@ export function StatusBar() {
         pushError(String(err), "get AI provider");
         setAiProvider({ provider: null, available: false });
       });
-    getEmbeddingStatus()
-      .then(setEmbeddingStatus)
-      .catch((err) => pushError(String(err), "get embedding status"));
-  }, [pushError]);
+  }, [pushError, runningJobs]);
 
   // Refresh embedding status when nodes change
   useEffect(() => {
@@ -59,15 +57,6 @@ export function StatusBar() {
       .then(setEmbeddingStatus)
       .catch((err) => pushError(String(err), "refresh embedding status"));
   }, [nodes.length, pushError]);
-
-  // Listen for save events (simulated via interval checking)
-  useEffect(() => {
-    // We'll track when nodes change as a proxy for saves
-    if (nodes.length > 0) {
-      setSaveState("saved");
-      setLastSaved(new Date());
-    }
-  }, [nodes]);
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId);
 
@@ -81,34 +70,17 @@ export function StatusBar() {
   const notStartedNodes = nodes.filter((n) => n.researchStatus === "not-started").length;
 
   const scoredNodes = nodes.filter((n) => (n.validationScore ?? 0) > 0);
-  const avgScore = scoredNodes.length > 0
-    ? Math.round(scoredNodes.reduce((a, n) => a + (n.validationScore ?? 0), 0) / scoredNodes.length)
-    : 0;
+  const avgScore =
+    scoredNodes.length > 0
+      ? Math.round(
+          scoredNodes.reduce((a, n) => a + (n.validationScore ?? 0), 0) / scoredNodes.length,
+        )
+      : 0;
 
-  const maxDepth = (() => {
-    let max = 0;
-    for (const node of nodes) {
-      let depth = 0;
-      let current = node;
-      while (current.parentId) {
-        depth++;
-        const parent = nodes.find((n) => n.id === current.parentId);
-        if (!parent) break;
-        current = parent;
-      }
-      max = Math.max(max, depth);
-    }
-    return max;
-  })();
-
-  const runningJobs = Object.values(activeJobs).filter(
-    (j) => j.status === "QUEUED" || j.status === "PROCESSING",
-  ).length;
-
-  const formatTime = (date: Date | null) => {
-    if (!date) return "";
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  };
+  const maxDepth = useMemo(
+    () => Math.max(0, ...nodes.map((n) => pathTo(nodes, n.id).length - 1)),
+    [nodes],
+  );
 
   return (
     <div className="h-7 bg-gray-100 dark:cosmic-panel border-t border-gray-200 dark:border-border px-3 flex items-center gap-0 text-[11px] text-gray-500 dark:text-muted-foreground select-none overflow-x-auto">
@@ -123,7 +95,11 @@ export function StatusBar() {
         }
         label={aiProvider?.available ? `AI: ${aiProvider.provider}` : "AI: offline"}
         className={aiProvider?.available ? "text-purple-600 dark:text-purple-400" : "text-gray-400"}
-        tooltip={aiProvider?.available ? `Connected to ${aiProvider.provider}` : aiProvider?.hint || "No API key configured"}
+        tooltip={
+          aiProvider?.available
+            ? `Connected to ${aiProvider.provider}`
+            : "No API key set. Add one to the .env file and restart."
+        }
       />
 
       {/* RAG / Embedding Status */}
@@ -152,40 +128,13 @@ export function StatusBar() {
           className="text-blue-600 dark:text-blue-400"
         />
       ) : (
-        <StatusItem
-          icon={<Activity className="w-3 h-3" />}
-          label="Idle"
-        />
+        <StatusItem icon={<Activity className="w-3 h-3" />} label="Idle" />
       )}
-
-      <Divider />
-
-      {/* Save State */}
-      <StatusItem
-        icon={
-          saveState === "saving" ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
-          ) : saveState === "saved" ? (
-            <CheckCircle2 className="w-3 h-3 text-green-500" />
-          ) : (
-            <Circle className="w-3 h-3" />
-          )
-        }
-        label={
-          saveState === "saving"
-            ? "Saving..."
-            : lastSaved
-              ? `Saved ${formatTime(lastSaved)}`
-              : "Ready"
-        }
-        className={saveState === "saved" ? "text-green-600 dark:text-green-400" : ""}
-      />
 
       <Divider />
 
       {/* Tree Stats */}
       <StatusItem icon={<Network className="w-3 h-3" />} label={`${nodes.length} nodes`} />
-      <StatusItem icon={<GitBranch className="w-3 h-3" />} label={`${edges.length} edges`} />
       <StatusItem icon={<Layers className="w-3 h-3" />} label={`Depth ${maxDepth}`} />
 
       <Divider />
@@ -249,7 +198,7 @@ export function StatusBar() {
           />
           <StatusItem
             icon={<FileText className="w-3 h-3" />}
-            label={`${selectedNode.markdown.length > 0 ? `${selectedNode.markdown.split(/\s+/).filter(Boolean).length} words` : "empty"}`}
+            label={`${selectedNode.markdown.length > 0 ? `${countWords(selectedNode.markdown)} words` : "empty"}`}
           />
           <StatusItem
             icon={
@@ -269,13 +218,6 @@ export function StatusBar() {
           />
         </>
       )}
-
-      {/* View mode */}
-      <Divider />
-      <StatusItem
-        icon={<Zap className="w-3 h-3" />}
-        label={view === "canvas" ? "Canvas" : view === "split" ? "Split" : "Editor"}
-      />
     </div>
   );
 }
@@ -293,7 +235,10 @@ function StatusItem({
 }) {
   return (
     <div
-      className={cn("flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-gray-200/50 dark:hover:bg-gray-700/50 whitespace-nowrap", className)}
+      className={cn(
+        "flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-gray-200/50 dark:hover:bg-gray-700/50 whitespace-nowrap",
+        className,
+      )}
       title={tooltip || label}
     >
       {icon}

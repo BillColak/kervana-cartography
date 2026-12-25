@@ -1,11 +1,14 @@
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import type { CanvasNodeData } from "@/features/canvas/market-canvas";
+import { saveNode } from "@/lib/node-actions";
+import { notePreview } from "@/lib/notes";
 import { useResearchStore } from "@/lib/research-store";
+import { scoreBand } from "@/lib/score";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import type { MarketNodeData } from "@/types/market";
 import { Handle, Position } from "@xyflow/react";
-import { AlertCircle, Loader2, Tag } from "lucide-react";
+import { AlertCircle, ChevronUp, Loader2, Tag } from "lucide-react";
 
 const statusIndicators: Record<string, string> = {
   "not-started": "bg-gray-400",
@@ -14,22 +17,20 @@ const statusIndicators: Record<string, string> = {
 };
 
 interface MarketNodeProps {
-  data: MarketNodeData;
+  data: CanvasNodeData;
   selected?: boolean;
 }
 
 export function MarketNode({ data, selected }: MarketNodeProps) {
   const { setView, selectNode } = useStore();
-  const isResearching = useResearchStore((s) => s.isNodeResearching(data.id));
+  const isResearching = useResearchStore((s) => data.id in s.running);
 
   const handleDoubleClick = () => {
     selectNode(data.id);
     setView("split");
   };
 
-  const markdownPreview = data.markdown
-    ? data.markdown.split("\n")[0].substring(0, 60) + (data.markdown.length > 60 ? "..." : "")
-    : "";
+  const markdownPreview = notePreview(data.markdown);
 
   const hasScore = data.validationScore != null && data.validationScore > 0;
 
@@ -39,16 +40,17 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
         <TooltipTrigger asChild>
           <div
             className={cn(
-              "px-4 py-3 rounded-xl border-2 bg-white dark:bg-card shadow-md min-w-[200px] max-w-[280px] cursor-pointer transition-all duration-200",
+              "relative px-4 py-3 rounded-xl border-2 bg-white dark:bg-card shadow-md w-[240px] cursor-pointer transition-all duration-200",
               "hover:shadow-lg hover:-translate-y-0.5 dark:hover:shadow-[0_0_20px_rgba(139,92,246,0.15)]",
-              selected && "ring-2 ring-blue-400 dark:ring-primary shadow-blue-100 dark:shadow-[0_0_25px_rgba(139,92,246,0.25)]",
+              selected &&
+                "ring-2 ring-blue-400 dark:ring-primary shadow-blue-100 dark:shadow-[0_0_25px_rgba(139,92,246,0.25)]",
             )}
             style={{ borderColor: data.color }}
             onDoubleClick={handleDoubleClick}
           >
             <Handle
               type="target"
-              position={Position.Top}
+              position={Position.Left}
               className="!w-2 !h-2 !bg-gray-400 !border-none"
             />
 
@@ -61,6 +63,14 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
                 </div>
               </div>
               <div className="flex items-center gap-1.5 flex-shrink-0">
+                {data.fitScore != null && (
+                  <span
+                    className={cn("text-xs font-semibold", scoreBand(data.fitScore).text)}
+                    title={`Founder-market fit: ${data.fitScore}/100, ${scoreBand(data.fitScore).label.toLowerCase()}`}
+                  >
+                    Fit {data.fitScore}
+                  </span>
+                )}
                 {isResearching && <Loader2 className="w-3 h-3 animate-spin text-blue-500" />}
                 <div
                   className={cn("w-2.5 h-2.5 rounded-full", statusIndicators[data.researchStatus])}
@@ -76,7 +86,7 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
                 return (
                   <div className="mt-2">
                     <div className="flex items-center justify-between text-[10px] mb-0.5">
-                      <span className="text-gray-500 dark:text-gray-400">Score</span>
+                      <span className="text-gray-500 dark:text-gray-400">Validation</span>
                       <span
                         className={cn(
                           "font-bold",
@@ -108,7 +118,7 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
               })()}
 
             {/* Badges */}
-            {(data.tags.length > 0 || data.painPoints.length > 0) && (
+            {(data.tags.length > 0 || data.painPoints.length > 0 || data.competition) && (
               <div className="flex items-center gap-1.5 mt-2">
                 {data.tags.length > 0 && (
                   <Badge variant="secondary" className="text-[10px] h-5 gap-0.5 px-1.5">
@@ -134,7 +144,7 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
                           : "text-yellow-600 border-yellow-200",
                     )}
                   >
-                    {data.competition}
+                    {data.competition} competition
                   </Badge>
                 )}
               </div>
@@ -149,9 +159,27 @@ export function MarketNode({ data, selected }: MarketNodeProps) {
 
             <Handle
               type="source"
-              position={Position.Bottom}
+              position={Position.Right}
               className="!w-2 !h-2 !bg-gray-400 !border-none"
             />
+            {data.childCount > 0 && (
+              <button
+                type="button"
+                aria-label={
+                  data.collapsed ? `Unfold ${data.foldedCount} niches` : "Fold this branch"
+                }
+                title={data.collapsed ? `Unfold ${data.foldedCount} niches` : "Fold this branch"}
+                className="nodrag absolute -bottom-3 right-3 z-10 flex h-6 min-w-6 items-center justify-center rounded-full border-2 bg-white dark:bg-card px-1 text-[11px] font-semibold hover:bg-muted"
+                style={{ borderColor: data.color }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  saveNode(data.id, { collapsed: !data.collapsed });
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                {data.collapsed ? `+${data.foldedCount}` : <ChevronUp className="h-3 w-3" />}
+              </button>
+            )}
           </div>
         </TooltipTrigger>
 

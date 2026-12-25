@@ -1,5 +1,7 @@
 # Kervana Cartography — Testing Plan
 
+> An early plan, kept for its reasoning. For the app as it is, see [the wiki](wiki/Home.md).
+
 ## Overview
 
 No tests exist yet. This plan covers unit, integration, and E2E testing for both the Rust backend and React frontend.

@@ -34,3 +34,7 @@ src-tauri/target
 /src-tauri/gen/schemas/windows-schema.json
 /.env
 .env
+
+# Playwright
+test-results
+playwright-report

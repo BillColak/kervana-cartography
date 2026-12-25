@@ -3,14 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { CompetitionLevel, NodeLevel, ResearchStatus } from "@/types/market";
-import {
-  BarChart3,
-  Brain,
-  Layers,
-  Target,
-  TrendingUp,
-  Users,
-} from "lucide-react";
+import { BarChart3, Brain, Layers, Target, TrendingUp, Users } from "lucide-react";
 import { useMemo } from "react";
 
 interface TreeStats {
@@ -28,9 +21,7 @@ interface TreeStats {
   researchCoverage: number;
 }
 
-function computeStats(
-  nodes: ReturnType<typeof useStore.getState>["nodes"],
-): TreeStats {
+function computeStats(nodes: ReturnType<typeof useStore.getState>["nodes"]): TreeStats {
   const byLevel: Record<string, number> = {};
   const byResearchStatus: Record<string, number> = {};
   const byCompetition: Record<string, number> = {};
@@ -42,8 +33,7 @@ function computeStats(
 
   for (const node of nodes) {
     byLevel[node.level] = (byLevel[node.level] || 0) + 1;
-    byResearchStatus[node.researchStatus] =
-      (byResearchStatus[node.researchStatus] || 0) + 1;
+    byResearchStatus[node.researchStatus] = (byResearchStatus[node.researchStatus] || 0) + 1;
 
     const comp = node.competition || "unknown";
     byCompetition[comp] = (byCompetition[comp] || 0) + 1;
@@ -68,14 +58,10 @@ function computeStats(
   }
 
   const roots = nodes.filter((n) => !n.parentId);
-  const maxDepth =
-    roots.length > 0
-      ? Math.max(...roots.map((r) => getDepth(r.id)))
-      : 0;
+  const maxDepth = roots.length > 0 ? Math.max(...roots.map((r) => getDepth(r.id))) : 0;
 
   const researched = byResearchStatus.complete || 0;
-  const researchCoverage =
-    nodes.length > 0 ? (researched / nodes.length) * 100 : 0;
+  const researchCoverage = nodes.length > 0 ? (researched / nodes.length) * 100 : 0;
 
   return {
     totalNodes: nodes.length,
@@ -139,9 +125,7 @@ export function StatsPanel() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{stats.totalNodes}</div>
-            <p className="text-xs text-muted-foreground">
-              Depth: {stats.maxDepth} levels
-            </p>
+            <p className="text-xs text-muted-foreground">Depth: {stats.maxDepth} levels</p>
           </CardContent>
         </Card>
 
@@ -153,9 +137,7 @@ export function StatsPanel() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">
-              {stats.researchCoverage.toFixed(0)}%
-            </div>
+            <div className="text-2xl font-bold">{stats.researchCoverage.toFixed(0)}%</div>
             <Progress value={stats.researchCoverage} className="mt-1 h-2" />
           </CardContent>
         </Card>
@@ -169,9 +151,7 @@ export function StatsPanel() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">
-              {stats.scoredNodes > 0
-                ? stats.averageValidationScore.toFixed(1)
-                : "—"}
+              {stats.scoredNodes > 0 ? stats.averageValidationScore.toFixed(1) : "—"}
             </div>
             <p className="text-xs text-muted-foreground">
               {stats.scoredNodes}/{stats.totalNodes} scored
@@ -199,22 +179,15 @@ export function StatsPanel() {
       {/* Node Distribution by Level */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Distribution by Level
-          </CardTitle>
+          <CardTitle className="text-sm font-medium">Distribution by Level</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
           {Object.entries(LEVEL_LABELS).map(([level, label]) => {
             const count = stats.byLevel[level as NodeLevel] || 0;
-            const pct =
-              stats.totalNodes > 0
-                ? (count / stats.totalNodes) * 100
-                : 0;
+            const pct = stats.totalNodes > 0 ? (count / stats.totalNodes) * 100 : 0;
             return (
               <div key={level} className="flex items-center gap-2">
-                <div
-                  className={`w-3 h-3 rounded-full ${LEVEL_COLORS[level]}`}
-                />
+                <div className={`w-3 h-3 rounded-full ${LEVEL_COLORS[level]}`} />
                 <span className="text-sm flex-1">{label}</span>
                 <span className="text-sm font-mono">{count}</span>
                 <div className="w-20">
@@ -229,9 +202,7 @@ export function StatsPanel() {
       {/* Research Status */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Research Status
-          </CardTitle>
+          <CardTitle className="text-sm font-medium">Research Status</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
           {(
@@ -241,8 +212,7 @@ export function StatsPanel() {
               ["complete", "Complete", "bg-green-400"],
             ] as const
           ).map(([status, label, color]) => {
-            const count =
-              stats.byResearchStatus[status as ResearchStatus] || 0;
+            const count = stats.byResearchStatus[status as ResearchStatus] || 0;
             return (
               <div key={status} className="flex items-center gap-2">
                 <div className={`w-3 h-3 rounded-full ${color}`} />
@@ -257,9 +227,7 @@ export function StatsPanel() {
       {/* Competition Overview */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm font-medium">
-            Competition Levels
-          </CardTitle>
+          <CardTitle className="text-sm font-medium">Competition Levels</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
           {(
@@ -287,9 +255,7 @@ export function StatsPanel() {
       {stats.uniqueTags.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">
-              Tags ({stats.totalTags})
-            </CardTitle>
+            <CardTitle className="text-sm font-medium">Tags ({stats.totalTags})</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="flex flex-wrap gap-1">

@@ -1,5 +1,7 @@
 import { invokeCommand } from "@/lib/tauri";
 
+export type ResearchType = "EXPAND" | "PAIN_POINTS" | "VALIDATE";
+
 export interface ResearchJob {
   id: string;
   nodeId: string;
@@ -36,18 +38,10 @@ export interface ValidationResult {
   summary: string;
 }
 
-export async function startResearch(nodeId: string, jobType: string): Promise<ResearchJob> {
+export async function startResearch(nodeId: string, jobType: ResearchType): Promise<ResearchJob> {
   return invokeCommand<ResearchJob>("start_research", { nodeId, jobType });
-}
-
-export async function getResearchStatus(jobId: string): Promise<ResearchJob> {
-  return invokeCommand<ResearchJob>("get_research_status", { jobId });
 }
 
 export async function getResearchResults(nodeId: string): Promise<ResearchJob[]> {
   return invokeCommand<ResearchJob[]>("get_research_results", { nodeId });
-}
-
-export async function cancelResearch(jobId: string): Promise<void> {
-  return invokeCommand<void>("cancel_research", { jobId });
 }

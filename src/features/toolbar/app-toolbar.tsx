@@ -1,9 +1,18 @@
+import { embedAllNodes } from "@/actions/embeddings";
 import { searchNodes } from "@/actions/nodes";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { downloadFile, exportTreeAsMarkdown } from "@/features/export/export-markdown";
 import { useErrorStore } from "@/lib/error-store";
-import { useStore } from "@/lib/store";
+import { type Mode, useStore } from "@/lib/store";
+import { cn } from "@/lib/utils";
+import type { MarketNodeData } from "@/types/market";
 import {
   BarChart3,
   Brain,
@@ -13,7 +22,6 @@ import {
   FolderInput,
   LayoutGrid,
   Loader2,
-  Maximize,
   Maximize2,
   Moon,
   PanelLeft,
@@ -22,256 +30,255 @@ import {
   Search,
   Sun,
 } from "lucide-react";
-import { useState } from "react";
-import { embedAllNodes } from "@/actions/embeddings";
+import { useRef, useState } from "react";
+
+const MODES: { id: Mode; label: string; hint: string }[] = [
+  { id: "explore", label: "Explore", hint: "Map markets and find niches" },
+  { id: "evaluate", label: "Evaluate", hint: "Check whether a niche suits you" },
+  { id: "execute", label: "Execute", hint: "Plan the business in 24 steps" },
+];
 
 interface AppToolbarProps {
-  onAddNode: () => void;
   onFitView: () => void;
-  onAutoLayout?: () => void;
-  onToggleResearch?: () => void;
-  showResearch?: boolean;
-  onToggleStats?: () => void;
-  showStats?: boolean;
-  onImport?: () => void;
-  isDark?: boolean;
-  onToggleDarkMode?: () => void;
+  onAutoLayout: () => void;
+  onToggleStats: () => void;
+  showStats: boolean;
+  onImport: () => void;
+  onExportObsidian: () => void;
+  isDark: boolean;
+  onToggleDarkMode: () => void;
 }
 
 export function AppToolbar({
-  onAddNode,
   onFitView,
   onAutoLayout,
-  onToggleResearch,
-  showResearch,
   onToggleStats,
   showStats,
   onImport,
+  onExportObsidian,
   isDark,
   onToggleDarkMode,
 }: AppToolbarProps) {
-  const { nodes, selectedNodeId, view, setView, sidebarOpen, toggleSidebar, selectNode } =
-    useStore();
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<typeof nodes>([]);
+  const {
+    nodes,
+    mode,
+    setMode,
+    view,
+    setView,
+    sidebarOpen,
+    toggleSidebar,
+    showResearch,
+    setShowResearch,
+    setAddDialogOpen,
+  } = useStore();
   const [embedding, setEmbedding] = useState(false);
   const pushError = useErrorStore((s) => s.pushError);
 
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId);
-
-  // Build breadcrumb path
-  const getBreadcrumb = () => {
-    if (!selectedNode) return [];
-    const path: typeof nodes = [];
-    let current = selectedNode;
-
-    while (current) {
-      path.unshift(current);
-      current = nodes.find((n) => n.id === current.parentId) as typeof current;
+  const embedAll = async () => {
+    setEmbedding(true);
+    try {
+      const { errors, lastError } = await embedAllNodes();
+      if (lastError) pushError(`${errors} not embedded. ${lastError}`, "embed");
+    } catch (e) {
+      pushError(String(e), "embed");
     }
-
-    return path;
-  };
-
-  const breadcrumb = getBreadcrumb();
-
-  const handleSearch = async (query: string) => {
-    setSearchQuery(query);
-    if (query.trim()) {
-      try {
-        const results = await searchNodes(query.trim());
-        setSearchResults(results);
-      } catch (error) {
-        console.error("Search failed:", error);
-      }
-    } else {
-      setSearchResults([]);
-    }
-  };
-
-  const handleSearchResultClick = (nodeId: string) => {
-    selectNode(nodeId);
-    setSearchQuery("");
-    setSearchResults([]);
+    setEmbedding(false);
   };
 
   return (
-    <div className="bg-white dark:cosmic-panel border-b border-gray-200 dark:border-border px-4 py-2 flex items-center gap-4">
-      {/* Left: Action buttons */}
-      <div className="flex items-center gap-2">
-        <Button size="sm" onClick={onAddNode} className="gap-2">
-          <Plus className="w-4 h-4" />
-          Add Node
-        </Button>
+    <div className="bg-background border-b px-3 py-2 flex items-center gap-2">
+      <IconButton label={`${sidebarOpen ? "Hide" : "Show"} sidebar`} onClick={toggleSidebar}>
+        {sidebarOpen ? <PanelLeftClose /> : <PanelLeft />}
+      </IconButton>
 
-        <Button size="sm" variant="outline" onClick={onFitView} className="gap-2">
-          <Maximize2 className="w-4 h-4" />
-          Fit View
-        </Button>
+      <nav aria-label="Mode" className="flex rounded-lg bg-muted p-1">
+        {MODES.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            title={m.hint}
+            aria-current={mode === m.id ? "page" : undefined}
+            onClick={() => setMode(m.id)}
+            className={cn(
+              "rounded-md px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground",
+              mode === m.id && "bg-background text-foreground shadow",
+            )}
+          >
+            {m.label}
+          </button>
+        ))}
+      </nav>
 
-        {onAutoLayout && (
-          <Button size="sm" variant="outline" onClick={onAutoLayout} className="gap-2">
-            <LayoutGrid className="w-4 h-4" />
-            Auto Layout
+      {mode === "explore" && (
+        <>
+          <Button size="sm" onClick={() => setAddDialogOpen(true)} className="gap-1.5 ml-1">
+            <Plus className="w-4 h-4" />
+            Add Node
           </Button>
-        )}
+          <IconButton label="Fit view" onClick={onFitView}>
+            <Maximize2 />
+          </IconButton>
+          <IconButton label="Auto layout" onClick={onAutoLayout}>
+            <LayoutGrid />
+          </IconButton>
+        </>
+      )}
 
-        <Button size="sm" variant="outline" onClick={toggleSidebar} className="gap-2">
-          {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeft className="w-4 h-4" />}
-          {sidebarOpen ? "Hide" : "Show"} Sidebar
-        </Button>
+      <SearchBox />
 
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            const md = exportTreeAsMarkdown(nodes);
-            downloadFile(md, "kervana-export.md", "text/markdown");
-          }}
-          className="gap-2"
-        >
-          <Download className="w-4 h-4" />
-          Export
-        </Button>
-
-        {onImport && (
-          <Button size="sm" variant="outline" onClick={onImport} className="gap-2">
-            <FolderInput className="w-4 h-4" />
-            Import
-          </Button>
-        )}
-
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={embedding}
-          onClick={async () => {
-            setEmbedding(true);
-            try {
-              await embedAllNodes();
-            } catch (e) {
-              pushError(String(e), "embed all nodes");
-            }
-            setEmbedding(false);
-          }}
-          className="gap-2"
-          title="Embed all nodes for RAG-powered AI research"
-        >
-          {embedding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Database className="w-4 h-4" />}
-          {embedding ? "Embedding..." : "Embed All"}
-        </Button>
-
-        {onToggleDarkMode && (
-          <Button size="sm" variant="ghost" onClick={onToggleDarkMode} className="h-8 w-8 p-0">
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </Button>
-        )}
-      </div>
-
-      {/* Center: Search */}
-      <div className="flex-1 max-w-md relative">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-          <Input
-            value={searchQuery}
-            onChange={(e) => handleSearch(e.target.value)}
-            placeholder="Search nodes..."
-            className="pl-10"
-          />
-        </div>
-
-        {/* Search results dropdown */}
-        {searchResults.length > 0 && (
-          <div className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-md shadow-lg max-h-64 overflow-y-auto z-50">
-            {searchResults.map((node) => (
-              <button
-                type="button"
-                key={node.id}
-                onClick={() => handleSearchResultClick(node.id)}
-                className="w-full text-left px-4 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
-              >
-                <div
-                  className="w-3 h-3 rounded-full flex-shrink-0"
-                  style={{ backgroundColor: node.color }}
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="font-medium truncate">{node.label}</div>
-                  <div className="text-xs text-gray-500 dark:text-gray-400 capitalize">{node.level}</div>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Right: View mode & Breadcrumb */}
-      <div className="flex items-center gap-4">
-        {/* Research toggle */}
-        {onToggleResearch && (
+      {mode === "explore" && (
+        <>
           <Button
             size="sm"
-            variant={showResearch ? "default" : "outline"}
-            onClick={onToggleResearch}
-            className="gap-1 h-8"
+            variant={view === "split" ? "secondary" : "ghost"}
+            aria-pressed={view === "split"}
+            onClick={() => setView(view === "split" ? "canvas" : "split")}
+            className="gap-1.5"
+          >
+            <Columns className="w-4 h-4" />
+            Note
+          </Button>
+          <Button
+            size="sm"
+            variant={showResearch ? "secondary" : "ghost"}
+            aria-pressed={showResearch}
+            onClick={() => setShowResearch(!showResearch)}
+            className="gap-1.5"
           >
             <Brain className="w-4 h-4" />
             Research
           </Button>
-        )}
-
-        {/* Stats toggle */}
-        {onToggleStats && (
           <Button
             size="sm"
-            variant={showStats ? "default" : "outline"}
+            variant={showStats ? "secondary" : "ghost"}
+            aria-pressed={showStats}
             onClick={onToggleStats}
-            className="gap-1 h-8"
+            className="gap-1.5"
           >
             <BarChart3 className="w-4 h-4" />
             Stats
           </Button>
-        )}
+        </>
+      )}
 
-        {/* View mode toggle */}
-        <div className="flex items-center gap-1 border border-gray-200 rounded-md p-1">
+      <IconButton
+        label={embedding ? "Embedding..." : "Embed all: lets the AI use related niches as context"}
+        onClick={embedAll}
+        disabled={embedding}
+      >
+        {embedding ? <Loader2 className="animate-spin" /> : <Database />}
+      </IconButton>
+      <IconButton label="Import from Obsidian" onClick={onImport}>
+        <FolderInput />
+      </IconButton>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
           <Button
             size="sm"
-            variant={view === "canvas" ? "default" : "ghost"}
-            onClick={() => setView("canvas")}
-            className="gap-1 h-8"
+            variant="ghost"
+            className="h-8 w-8 p-0"
+            aria-label="Export"
+            title="Export"
           >
-            <Maximize className="w-4 h-4" />
-            Canvas
+            <Download className="w-4 h-4" />
           </Button>
-          <Button
-            size="sm"
-            variant={view === "split" ? "default" : "ghost"}
-            onClick={() => setView("split")}
-            className="gap-1 h-8"
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={onExportObsidian}>To an Obsidian vault...</DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() =>
+              downloadFile(exportTreeAsMarkdown(nodes), "kervana-export.md", "text/markdown")
+            }
           >
-            <Columns className="w-4 h-4" />
-            Split
-          </Button>
-        </div>
+            One markdown file
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <IconButton label={isDark ? "Light mode" : "Dark mode"} onClick={onToggleDarkMode}>
+        {isDark ? <Sun /> : <Moon />}
+      </IconButton>
+    </div>
+  );
+}
 
-        {/* Breadcrumb */}
-        {breadcrumb.length > 0 && (
-          <div className="flex items-center gap-2 text-sm text-gray-600">
-            {breadcrumb.map((node, index) => (
-              <div key={node.id} className="flex items-center gap-2">
-                {index > 0 && <span className="text-gray-400">/</span>}
-                <button
-                  type="button"
-                  onClick={() => selectNode(node.id)}
-                  className="hover:text-blue-600 truncate max-w-[120px]"
-                >
-                  {node.label}
-                </button>
+function IconButton({
+  label,
+  children,
+  ...props
+}: { label: string; children: React.ReactNode; onClick: () => void; disabled?: boolean }) {
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={label}
+      title={label}
+      className="h-8 w-8 p-0 shrink-0 [&_svg]:w-4 [&_svg]:h-4"
+      {...props}
+    >
+      {children}
+    </Button>
+  );
+}
+
+function SearchBox() {
+  const selectNode = useStore((s) => s.selectNode);
+  const pushError = useErrorStore((s) => s.pushError);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<MarketNodeData[]>([]);
+  const latest = useRef("");
+
+  const search = async (text: string) => {
+    setQuery(text);
+    latest.current = text;
+    if (!text.trim()) return setResults([]);
+    try {
+      const found = await searchNodes(text.trim());
+      // A slow answer to an earlier keystroke must not replace a newer one.
+      if (latest.current === text) setResults(found);
+    } catch (err) {
+      pushError(String(err), "search");
+    }
+  };
+
+  return (
+    <div className="flex-1 min-w-32 max-w-md relative mx-auto">
+      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+      <Input
+        value={query}
+        onChange={(e) => search(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && search("")}
+        placeholder="Search nodes..."
+        className="pl-10 h-8"
+      />
+      {query.trim() !== "" && (
+        <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-lg max-h-64 overflow-y-auto z-50">
+          {results.length === 0 && (
+            <p className="px-4 py-2 text-sm text-muted-foreground">Nothing found</p>
+          )}
+          {results.map((node) => (
+            <button
+              type="button"
+              key={node.id}
+              onClick={() => {
+                selectNode(node.id);
+                search("");
+              }}
+              className="w-full text-left px-4 py-2 hover:bg-muted flex items-center gap-2"
+            >
+              <div
+                className="w-3 h-3 rounded-full shrink-0"
+                style={{ backgroundColor: node.color }}
+              />
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium truncate">{node.label}</div>
+                <div className="text-xs text-muted-foreground capitalize">
+                  {node.level.replace("-", " ")}
+                </div>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

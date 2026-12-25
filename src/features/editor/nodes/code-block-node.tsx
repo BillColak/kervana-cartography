@@ -29,7 +29,10 @@ export function CodeBlockElement(props: PlateElementProps<TCodeBlockElement>) {
       {...props}
     >
       <div className="relative rounded-lg bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
-        <div className="absolute top-2 right-2 z-10 flex items-center gap-1" contentEditable={false}>
+        <div
+          className="absolute top-2 right-2 z-10 flex items-center gap-1"
+          contentEditable={false}
+        >
           {element.lang && element.lang !== "plaintext" && (
             <span className="text-[10px] text-gray-400 font-mono uppercase mr-1">
               {element.lang}

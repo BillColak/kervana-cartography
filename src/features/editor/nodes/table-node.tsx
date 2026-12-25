@@ -1,14 +1,6 @@
-import {
-  TablePlugin,
-  useTableCellElement,
-  useTableElement,
-} from "@platejs/table/react";
+import { TablePlugin, useTableCellElement, useTableElement } from "@platejs/table/react";
 import type { TTableCellElement, TTableElement, TTableRowElement } from "platejs";
-import {
-  PlateElement,
-  type PlateElementProps,
-  useEditorPlugin,
-} from "platejs/react";
+import { PlateElement, type PlateElementProps, useEditorPlugin } from "platejs/react";
 import { cn } from "@/lib/utils";
 
 export function TableElement({ children, ...props }: PlateElementProps<TTableElement>) {
@@ -17,10 +9,7 @@ export function TableElement({ children, ...props }: PlateElementProps<TTableEle
   return (
     <PlateElement {...props} className="overflow-x-auto py-3" style={{ paddingLeft: marginLeft }}>
       <div className="w-fit">
-        <table
-          className="mr-0 ml-px table h-px table-fixed border-collapse"
-          {...tableProps}
-        >
+        <table className="mr-0 ml-px table h-px table-fixed border-collapse" {...tableProps}>
           <tbody className="min-w-full">{children}</tbody>
         </table>
       </div>
@@ -70,8 +59,6 @@ export function TableCellElement({
   );
 }
 
-export function TableCellHeaderElement(
-  props: React.ComponentProps<typeof TableCellElement>,
-) {
+export function TableCellHeaderElement(props: React.ComponentProps<typeof TableCellElement>) {
   return <TableCellElement {...props} isHeader />;
 }

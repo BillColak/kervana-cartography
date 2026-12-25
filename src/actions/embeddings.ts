@@ -1,16 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export interface EmbedResult {
-  status: "embedded" | "cached";
-  node_id: string;
-  dimensions: number;
-}
-
 export interface EmbedAllResult {
   total: number;
   embedded: number;
   skipped: number;
   errors: number;
+  lastError: string | null;
 }
 
 export interface EmbeddingStatus {
@@ -27,8 +22,9 @@ export interface SimilarNode {
   similarity: number;
 }
 
-export async function embedNode(nodeId: string): Promise<EmbedResult> {
-  return invoke<EmbedResult>("embed_node", { nodeId });
+/** Returns false if the node hasn't changed since it was last embedded. */
+export async function embedNode(nodeId: string): Promise<boolean> {
+  return invoke<boolean>("embed_node", { nodeId });
 }
 
 export async function embedAllNodes(): Promise<EmbedAllResult> {

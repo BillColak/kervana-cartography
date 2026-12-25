@@ -7,7 +7,10 @@ export function CalloutElement({ className, ...props }: PlateElementProps) {
 
   return (
     <PlateElement
-      className={cn("my-1 flex rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-4 pl-3", className)}
+      className={cn(
+        "my-1 flex rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-4 pl-3",
+        className,
+      )}
       {...props}
     >
       <div className="flex w-full gap-3 rounded-md">

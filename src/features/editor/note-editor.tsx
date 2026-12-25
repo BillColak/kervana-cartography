@@ -1,4 +1,3 @@
-import { updateNode } from "@/actions/nodes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,416 +10,341 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import { PlateEditorWrapper } from "@/features/editor/plate-editor";
-import { useErrorStore } from "@/lib/error-store";
+import { PlateEditor } from "@/features/editor/plate-editor";
+import { addNode, saveNode, spotUnder } from "@/lib/node-actions";
+import { countWords, wikiLinks } from "@/lib/notes";
 import { useStore } from "@/lib/store";
-import type { CompetitionLevel, ResearchStatus } from "@/types/market";
-import { CheckCircle2, Loader2, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-
-// Debounce helper
-function useDebounce<T>(value: T, delay: number): T {
-  const [debouncedValue, setDebouncedValue] = useState(value);
-
-  useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedValue(value);
-    }, delay);
-
-    return () => {
-      clearTimeout(handler);
-    };
-  }, [value, delay]);
-
-  return debouncedValue;
-}
+import { childLevel, pathTo } from "@/lib/tree";
+import type { CompetitionLevel, MarketNodeData, ResearchStatus } from "@/types/market";
+import { Link2, Plus, X } from "lucide-react";
+import { useState } from "react";
 
 export function NoteEditor() {
-  const { nodes, selectedNodeId, selectNode, updateNode: updateStoreNode } = useStore();
-  const pushError = useErrorStore((s) => s.pushError);
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId);
-
-  const [tags, setTags] = useState<string[]>([]);
-  const [painPoints, setPainPoints] = useState<string[]>([]);
-  const [audiences, setAudiences] = useState<string[]>([]);
-  const [researchStatus, setResearchStatus] = useState<ResearchStatus>("not-started");
-  const [competition, setCompetition] = useState<CompetitionLevel>("medium");
-  const [validationScore, setValidationScore] = useState(0);
-
-  const [newTag, setNewTag] = useState("");
-  const [newPainPoint, setNewPainPoint] = useState("");
-  const [newAudience, setNewAudience] = useState("");
-
-  // Markdown is managed by PlateEditor; we track it via ref for debounced saves
-  const markdownRef = useRef(selectedNode?.markdown ?? "");
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [saveIndicator, setSaveIndicator] = useState<"idle" | "saving" | "saved">("idle");
-  const [wordCount, setWordCount] = useState(0);
-
-  // Load node data when selected
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally sync only on node id change
-  useEffect(() => {
-    if (selectedNode) {
-      markdownRef.current = selectedNode.markdown;
-      setTags(selectedNode.tags);
-      setPainPoints(selectedNode.painPoints);
-      setAudiences(selectedNode.audiences);
-      setResearchStatus(selectedNode.researchStatus);
-      setCompetition(selectedNode.competition || "medium");
-      setValidationScore(selectedNode.validationScore || 0);
-      setSaveIndicator("idle");
-      setWordCount(selectedNode.markdown.split(/\s+/).filter(Boolean).length);
-    }
-  }, [selectedNode?.id]);
-
-  // Debounced markdown save
-  const onMarkdownChange = useCallback(
-    (md: string) => {
-      markdownRef.current = md;
-      setWordCount(md.split(/\s+/).filter(Boolean).length);
-      setSaveIndicator("saving");
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
-        if (selectedNode) {
-          updateNode(selectedNode.id, { markdown: markdownRef.current })
-            .then((updatedNode) => {
-              updateStoreNode(selectedNode.id, updatedNode);
-              setSaveIndicator("saved");
-              setTimeout(() => setSaveIndicator("idle"), 2000);
-            })
-            .catch((err) => {
-              pushError(String(err), "save markdown");
-              setSaveIndicator("idle");
-            });
-        }
-      }, 500);
-    },
-    [selectedNode, updateStoreNode],
-  );
-
-  // Debounced auto-save for metadata fields
-  const debouncedTags = useDebounce(tags, 500);
-  const debouncedPainPoints = useDebounce(painPoints, 500);
-  const debouncedAudiences = useDebounce(audiences, 500);
-  const debouncedResearchStatus = useDebounce(researchStatus, 500);
-  const debouncedCompetition = useDebounce(competition, 500);
-  const debouncedValidationScore = useDebounce(validationScore, 500);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: auto-save only triggers on debounced value changes
-  useEffect(() => {
-    if (selectedNode) {
-      const updates = {
-        tags: debouncedTags,
-        painPoints: debouncedPainPoints,
-        audiences: debouncedAudiences,
-        researchStatus: debouncedResearchStatus,
-        competition: debouncedCompetition,
-        validationScore: debouncedValidationScore,
-      };
-
-      updateNode(selectedNode.id, updates)
-        .then((updatedNode) => {
-          updateStoreNode(selectedNode.id, updatedNode);
-        })
-        .catch((err) => pushError(String(err), "save node metadata"));
-    }
-  }, [
-    debouncedTags,
-    debouncedPainPoints,
-    debouncedAudiences,
-    debouncedResearchStatus,
-    debouncedCompetition,
-    debouncedValidationScore,
-  ]);
-
-  const addTag = () => {
-    if (newTag.trim() && !tags.includes(newTag.trim())) {
-      setTags([...tags, newTag.trim()]);
-      setNewTag("");
-    }
-  };
-
-  const removeTag = (tag: string) => {
-    setTags(tags.filter((t) => t !== tag));
-  };
-
-  const addPainPoint = () => {
-    if (newPainPoint.trim() && !painPoints.includes(newPainPoint.trim())) {
-      setPainPoints([...painPoints, newPainPoint.trim()]);
-      setNewPainPoint("");
-    }
-  };
-
-  const removePainPoint = (point: string) => {
-    setPainPoints(painPoints.filter((p) => p !== point));
-  };
-
-  const addAudience = () => {
-    if (newAudience.trim() && !audiences.includes(newAudience.trim())) {
-      setAudiences([...audiences, newAudience.trim()]);
-      setNewAudience("");
-    }
-  };
-
-  const removeAudience = (audience: string) => {
-    setAudiences(audiences.filter((a) => a !== audience));
-  };
-
-  if (!selectedNode) {
+  const node = useStore((s) => s.nodes.find((n) => n.id === s.selectedNodeId));
+  if (!node) {
     return (
-      <div className="flex items-center justify-center h-full text-gray-500">
+      <div className="flex items-center justify-center h-full text-muted-foreground">
         Select a node to edit
       </div>
     );
   }
+  // The key gives every node a fresh editor, so one note's text can't end up in another.
+  return <NodeForm key={node.id} node={node} />;
+}
+
+function NodeForm({ node }: { node: MarketNodeData }) {
+  const { nodes, selectNode } = useStore();
+  const [saving, setSaving] = useState(false);
+  const [dragScore, setDragScore] = useState<number | null>(null);
+  const score = dragScore ?? node.validationScore ?? null;
+  const path = pathTo(nodes, node.id);
 
   return (
-    <div className="h-full flex flex-col bg-white dark:cosmic-panel border-l border-gray-200 dark:border-border">
-      {/* Header */}
-      <div className="p-3 border-b border-gray-200 dark:border-gray-700">
-        {/* Breadcrumb */}
-        <div className="flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500 mb-1">
-          {(() => {
-            const path: string[] = [];
-            let current = selectedNode;
-            while (current) {
-              path.unshift(current.label);
-              const parent = nodes.find((n) => n.id === current.parentId);
-              if (!parent) break;
-              current = parent;
-            }
-            return path.map((label, i) => (
-              <span key={label} className="flex items-center gap-1">
-                {i > 0 && <span>/</span>}
-                <span className={i === path.length - 1 ? "text-gray-600 dark:text-gray-300" : ""}>
-                  {label}
-                </span>
-              </span>
-            ));
-          })()}
-        </div>
-
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full" style={{ backgroundColor: selectedNode.color }} />
-            <h3 className="font-semibold text-sm">{selectedNode.label}</h3>
-            <span className="text-xs text-gray-400 dark:text-gray-500 capitalize">
-              {selectedNode.level.replace("-", " ")}
+    <div className="h-full flex flex-col bg-background border-l">
+      <div className="p-3 border-b">
+        <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground mb-1">
+          {path.slice(0, -1).map((n) => (
+            <span key={n.id} className="flex items-center gap-1">
+              <button
+                type="button"
+                className="hover:text-foreground hover:underline"
+                onClick={() => selectNode(n.id)}
+              >
+                {n.label}
+              </button>
+              /
             </span>
+          ))}
+        </div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <div
+              className="w-3 h-3 mt-2 rounded-full shrink-0"
+              style={{ backgroundColor: node.color }}
+            />
+            <div className="min-w-0 flex-1">
+              <NameField node={node} />
+              <span className="text-xs text-muted-foreground capitalize px-1">
+                {node.level.replace("-", " ")}
+              </span>
+            </div>
           </div>
           <Button
             onClick={() => selectNode(null)}
             variant="ghost"
             size="sm"
-            className="h-7 px-2 text-xs"
+            className="h-7 px-2"
+            aria-label="Close editor"
           >
-            ✕
+            <X className="w-4 h-4" />
           </Button>
         </div>
       </div>
 
-      {/* Scrollable content */}
       <div className="flex-1 overflow-y-auto">
-        {/* Metadata Section */}
-        <div className="p-4 space-y-4 border-b border-gray-200 bg-gray-50">
-          {/* Tags */}
-          <div className="space-y-2">
-            <Label>Tags</Label>
-            <div className="flex flex-wrap gap-2 mb-2">
-              {tags.map((tag) => (
-                <Badge key={tag} variant="secondary" className="gap-1">
-                  {tag}
-                  <button
-                    type="button"
-                    onClick={() => removeTag(tag)}
-                    className="hover:bg-gray-300 rounded-full p-0.5"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </Badge>
-              ))}
-            </div>
-            <div className="flex gap-2">
-              <Input
-                value={newTag}
-                onChange={(e) => setNewTag(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && addTag()}
-                placeholder="Add tag..."
-                className="flex-1"
-              />
-              <Button size="sm" onClick={addTag} disabled={!newTag.trim()}>
-                <Plus className="w-4 h-4" />
-              </Button>
-            </div>
-          </div>
+        <div className="p-4 space-y-4 border-b bg-muted/40">
+          <ListField
+            label="Tags"
+            placeholder="Add tag..."
+            badges
+            items={node.tags}
+            onChange={(tags) => saveNode(node.id, { tags })}
+          />
+          <ListField
+            label="Pain Points"
+            placeholder="Add pain point..."
+            items={node.painPoints}
+            onChange={(painPoints) => saveNode(node.id, { painPoints })}
+          />
+          <ListField
+            label="Target Audiences"
+            placeholder="Add audience..."
+            items={node.audiences}
+            onChange={(audiences) => saveNode(node.id, { audiences })}
+          />
 
-          {/* Pain Points */}
-          <div className="space-y-2">
-            <Label>Pain Points</Label>
-            <ul className="space-y-1 mb-2">
-              {painPoints.map((point) => (
-                <li key={point} className="flex items-start gap-2 text-sm">
-                  <span className="flex-1">{point}</span>
-                  <button
-                    type="button"
-                    onClick={() => removePainPoint(point)}
-                    className="hover:bg-gray-200 rounded p-1"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="flex gap-2">
-              <Input
-                value={newPainPoint}
-                onChange={(e) => setNewPainPoint(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && addPainPoint()}
-                placeholder="Add pain point..."
-                className="flex-1"
-              />
-              <Button size="sm" onClick={addPainPoint} disabled={!newPainPoint.trim()}>
-                <Plus className="w-4 h-4" />
-              </Button>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <Label>Research Status</Label>
+              <Select
+                value={node.researchStatus}
+                onValueChange={(v) => saveNode(node.id, { researchStatus: v as ResearchStatus })}
+              >
+                <SelectTrigger aria-label="Research Status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="not-started">Not Started</SelectItem>
+                  <SelectItem value="in-progress">In Progress</SelectItem>
+                  <SelectItem value="complete">Complete</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Competition Level</Label>
+              <Select
+                value={node.competition ?? ""}
+                onValueChange={(v) =>
+                  v && saveNode(node.id, { competition: v as CompetitionLevel })
+                }
+              >
+                <SelectTrigger aria-label="Competition Level">
+                  <SelectValue placeholder="Not set" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="low">Low</SelectItem>
+                  <SelectItem value="medium">Medium</SelectItem>
+                  <SelectItem value="high">High</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
-          {/* Audiences */}
-          <div className="space-y-2">
-            <Label>Target Audiences</Label>
-            <ul className="space-y-1 mb-2">
-              {audiences.map((audience) => (
-                <li key={audience} className="flex items-start gap-2 text-sm">
-                  <span className="flex-1">{audience}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeAudience(audience)}
-                    className="hover:bg-gray-200 rounded p-1"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="flex gap-2">
-              <Input
-                value={newAudience}
-                onChange={(e) => setNewAudience(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && addAudience()}
-                placeholder="Add audience..."
-                className="flex-1"
-              />
-              <Button size="sm" onClick={addAudience} disabled={!newAudience.trim()}>
-                <Plus className="w-4 h-4" />
-              </Button>
-            </div>
-          </div>
-
-          {/* Research Status */}
-          <div className="space-y-2">
-            <Label>Research Status</Label>
-            <Select
-              value={researchStatus}
-              onValueChange={(v) => setResearchStatus(v as ResearchStatus)}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="not-started">Not Started</SelectItem>
-                <SelectItem value="in-progress">In Progress</SelectItem>
-                <SelectItem value="complete">Complete</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* Competition Level */}
-          <div className="space-y-2">
-            <Label>Competition Level</Label>
-            <Select
-              value={competition}
-              onValueChange={(v) => setCompetition(v as CompetitionLevel)}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="low">Low</SelectItem>
-                <SelectItem value="medium">Medium</SelectItem>
-                <SelectItem value="high">High</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* Validation Score */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <Label>Validation Score</Label>
-              <span className="text-sm font-medium">{validationScore}/100</span>
+              <span className="text-sm font-medium">
+                {score === null ? "Not scored" : `${score}/100`}
+              </span>
             </div>
             <Slider
-              value={[validationScore]}
-              onValueChange={(vals) => setValidationScore(vals[0])}
+              value={[score ?? 0]}
+              onValueChange={([v]) => setDragScore(v)}
+              onValueCommit={([v]) => {
+                setDragScore(null);
+                saveNode(node.id, { validationScore: v });
+              }}
               max={100}
               step={1}
-              className="w-full"
             />
           </div>
         </div>
 
-        {/* Rich Text Editor */}
-        <div className="flex-1 flex flex-col">
-          <div className="px-4 pt-4 pb-1">
-            <Label className="mb-2 block">Notes</Label>
-          </div>
-          <div className="flex-1 min-h-[300px] border-t border-gray-200">
-            <PlateEditorWrapper
-              nodeId={selectedNode.id}
-              initialMarkdown={selectedNode.markdown}
-              onChange={onMarkdownChange}
-            />
-          </div>
-          <div className="flex items-center justify-between px-4 py-2 text-xs text-gray-500 dark:text-gray-400 border-t border-gray-100 dark:border-gray-700">
-            <div className="flex items-center gap-3">
-              {/* Save indicator */}
-              <div className="flex items-center gap-1">
-                {saveIndicator === "saving" && (
-                  <>
-                    <Loader2 className="w-3 h-3 animate-spin text-blue-500" />
-                    <span className="text-blue-500">Saving...</span>
-                  </>
-                )}
-                {saveIndicator === "saved" && (
-                  <>
-                    <CheckCircle2 className="w-3 h-3 text-green-500" />
-                    <span className="text-green-600 dark:text-green-400">Saved</span>
-                  </>
-                )}
-                {saveIndicator === "idle" && (
-                  <span>Auto-save</span>
-                )}
-              </div>
-
-              {/* Word count */}
-              <span>{wordCount} {wordCount === 1 ? "word" : "words"}</span>
-
-              {/* Char count */}
-              <span>{markdownRef.current.length} chars</span>
-            </div>
-
-            {/* Node metadata summary */}
-            <div className="flex items-center gap-2">
-              {tags.length > 0 && <span>{tags.length} tags</span>}
-              {painPoints.length > 0 && <span>{painPoints.length} pains</span>}
-              {validationScore > 0 && (
-                <span className={validationScore >= 70 ? "text-green-600" : validationScore >= 40 ? "text-yellow-600" : "text-red-500"}>
-                  Score: {validationScore}
-                </span>
-              )}
-            </div>
-          </div>
+        <div className="px-4 pt-4 pb-1">
+          <Label>Notes</Label>
         </div>
+        <div className="min-h-[300px]">
+          <PlateEditor
+            initialMarkdown={node.markdown}
+            onDirty={() => setSaving(true)}
+            onSave={(markdown) => {
+              saveNode(node.id, { markdown }).then(() => setSaving(false));
+            }}
+          />
+        </div>
+        <NoteLinks node={node} />
+      </div>
+
+      <div className="flex items-center gap-3 px-4 py-2 text-xs text-muted-foreground border-t">
+        <span>{saving ? "Saving..." : "All changes saved"}</span>
+        <span>{countWords(node.markdown)} words</span>
       </div>
     </div>
+  );
+}
+
+function NameField({ node }: { node: MarketNodeData }) {
+  const [name, setName] = useState(node.label);
+  const save = () => {
+    const label = name.trim();
+    if (!label) setName(node.label);
+    else if (label !== node.label) saveNode(node.id, { label });
+  };
+  return (
+    <input
+      aria-label="Name"
+      value={name}
+      onChange={(e) => setName(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      className="w-full rounded px-1 py-0.5 font-semibold text-sm bg-transparent hover:bg-muted focus:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    />
+  );
+}
+
+function ListField({
+  label,
+  placeholder,
+  items,
+  badges,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  items: string[];
+  badges?: boolean;
+  onChange: (items: string[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const add = () => {
+    const item = draft.trim();
+    if (!item) return;
+    if (!items.includes(item)) onChange([...items, item]);
+    setDraft("");
+  };
+  const removeButton = (item: string) => (
+    <button
+      type="button"
+      aria-label={`Remove ${item}`}
+      onClick={() => onChange(items.filter((i) => i !== item))}
+      className="rounded p-0.5 hover:bg-foreground/10"
+    >
+      <X className="w-3 h-3" />
+    </button>
+  );
+
+  return (
+    <div className="space-y-2">
+      <Label>{label}</Label>
+      <ul className={badges ? "flex flex-wrap gap-1.5" : "space-y-1"}>
+        {items.map((item) =>
+          badges ? (
+            <li key={item}>
+              <Badge variant="secondary" className="gap-1">
+                {item}
+                {removeButton(item)}
+              </Badge>
+            </li>
+          ) : (
+            <li key={item} className="flex items-start gap-2 text-sm">
+              <span className="flex-1">{item}</span>
+              {removeButton(item)}
+            </li>
+          ),
+        )}
+      </ul>
+      <div className="flex gap-2">
+        <Input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && add()}
+          placeholder={placeholder}
+          className="flex-1"
+        />
+        <Button size="sm" onClick={add} disabled={!draft.trim()} aria-label={`Add to ${label}`}>
+          <Plus className="w-4 h-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Where this note's [[links]] go, and which notes link here. */
+function NoteLinks({ node }: { node: MarketNodeData }) {
+  const { nodes, selectNode } = useStore();
+  const byName = new Map(nodes.map((n) => [n.label.toLowerCase(), n]));
+  const outgoing = wikiLinks(node.markdown);
+  const self = node.label.toLowerCase();
+  const incoming = nodes.filter(
+    (n) => n.id !== node.id && wikiLinks(n.markdown).some((name) => name.toLowerCase() === self),
+  );
+
+  return (
+    <div className="p-4 border-t space-y-3 text-sm">
+      <Label className="flex items-center gap-1.5">
+        <Link2 className="w-3.5 h-3.5" /> Links
+      </Label>
+      {outgoing.length === 0 && incoming.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Type [[name of a niche]] in the note to link to it.
+        </p>
+      )}
+      {outgoing.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {outgoing.map((name) => {
+            const target = byName.get(name.toLowerCase());
+            return target ? (
+              <LinkChip key={name} onClick={() => selectNode(target.id)}>
+                {target.label}
+              </LinkChip>
+            ) : (
+              <LinkChip
+                key={name}
+                missing
+                onClick={() =>
+                  addNode({
+                    label: name,
+                    level: childLevel(node.level),
+                    color: node.color,
+                    parentId: node.id,
+                    ...spotUnder(node),
+                  })
+                }
+              >
+                Create {name}
+              </LinkChip>
+            );
+          })}
+        </div>
+      )}
+      {incoming.length > 0 && (
+        <div>
+          <p className="text-xs text-muted-foreground mb-1">Linked from</p>
+          <div className="flex flex-wrap gap-1.5">
+            {incoming.map((n) => (
+              <LinkChip key={n.id} onClick={() => selectNode(n.id)}>
+                {n.label}
+              </LinkChip>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LinkChip({
+  missing,
+  onClick,
+  children,
+}: { missing?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-md border px-2 py-0.5 text-xs hover:bg-muted ${missing ? "border-dashed text-muted-foreground" : ""}`}
+    >
+      {children}
+    </button>
   );
 }

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
 import type { MarketEdgeData, MarketNodeData } from "@/types/market";
+import { beforeEach, describe, expect, it } from "vitest";
 import { useStore } from "../store";
 
 function makeNode(overrides: Partial<MarketNodeData> = {}): MarketNodeData {
@@ -91,16 +91,31 @@ describe("useStore", () => {
 
     it("removeNode cascades to connected edges", () => {
       useStore.getState().setNodes([makeNode({ id: "a" }), makeNode({ id: "b" })]);
-      useStore.getState().setEdges([
-        makeEdge({ id: "e1", sourceId: "a", targetId: "b" }),
-        makeEdge({ id: "e2", sourceId: "b", targetId: "a" }),
-        makeEdge({ id: "e3", sourceId: "x", targetId: "y" }),
-      ]);
+      useStore
+        .getState()
+        .setEdges([
+          makeEdge({ id: "e1", sourceId: "a", targetId: "b" }),
+          makeEdge({ id: "e2", sourceId: "b", targetId: "a" }),
+          makeEdge({ id: "e3", sourceId: "x", targetId: "y" }),
+        ]);
 
       useStore.getState().removeNode("a");
       // Both edges touching "a" should be gone
       expect(useStore.getState().edges).toHaveLength(1);
       expect(useStore.getState().edges[0].id).toBe("e3");
+    });
+
+    it("removeNode takes everything below it along", () => {
+      useStore
+        .getState()
+        .setNodes([
+          makeNode({ id: "a" }),
+          makeNode({ id: "b", parentId: "a" }),
+          makeNode({ id: "c", parentId: "b" }),
+          makeNode({ id: "d" }),
+        ]);
+      useStore.getState().removeNode("a");
+      expect(useStore.getState().nodes.map((n) => n.id)).toEqual(["d"]);
     });
 
     it("removeNode clears selection if deleted node was selected", () => {
@@ -127,17 +142,12 @@ describe("useStore", () => {
       expect(useStore.getState().edges).toHaveLength(1);
     });
 
-    it("addEdge appends", () => {
-      useStore.getState().setEdges([makeEdge({ id: "e1" })]);
-      useStore.getState().addEdge(makeEdge({ id: "e2" }));
-      expect(useStore.getState().edges).toHaveLength(2);
-    });
-
-    it("removeEdge removes by id", () => {
-      useStore.getState().setEdges([makeEdge({ id: "e1" }), makeEdge({ id: "e2" })]);
-      useStore.getState().removeEdge("e1");
-      expect(useStore.getState().edges).toHaveLength(1);
-      expect(useStore.getState().edges[0].id).toBe("e2");
+    it("addEdge replaces the edge to the same node and moves the node", () => {
+      useStore.getState().setNodes(["a", "b", "c"].map((id) => makeNode({ id })));
+      useStore.getState().addEdge(makeEdge({ id: "e1", sourceId: "a", targetId: "c" }));
+      useStore.getState().addEdge(makeEdge({ id: "e2", sourceId: "b", targetId: "c" }));
+      expect(useStore.getState().edges.map((e) => e.id)).toEqual(["e2"]);
+      expect(useStore.getState().nodes.find((n) => n.id === "c")?.parentId).toBe("b");
     });
   });
 

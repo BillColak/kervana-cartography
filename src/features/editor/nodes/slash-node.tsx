@@ -27,19 +27,79 @@ interface SlashItem {
 }
 
 const SLASH_ITEMS: SlashItem[] = [
-  { icon: <PilcrowIcon className="w-4 h-4" />, label: "Text", value: KEYS.p, keywords: ["paragraph"] },
-  { icon: <Heading1Icon className="w-4 h-4" />, label: "Heading 1", value: KEYS.h1, keywords: ["title", "h1"] },
-  { icon: <Heading2Icon className="w-4 h-4" />, label: "Heading 2", value: KEYS.h2, keywords: ["subtitle", "h2"] },
-  { icon: <Heading3Icon className="w-4 h-4" />, label: "Heading 3", value: KEYS.h3, keywords: ["h3"] },
-  { icon: <ListIcon className="w-4 h-4" />, label: "Bulleted List", value: KEYS.ul, keywords: ["unordered", "ul"] },
-  { icon: <ListOrdered className="w-4 h-4" />, label: "Numbered List", value: KEYS.ol, keywords: ["ordered", "ol"] },
-  { icon: <Square className="w-4 h-4" />, label: "To-do List", value: KEYS.listTodo, keywords: ["checklist", "checkbox", "task"] },
-  { icon: <Quote className="w-4 h-4" />, label: "Blockquote", value: KEYS.blockquote, keywords: ["quote"] },
-  { icon: <Code2 className="w-4 h-4" />, label: "Code Block", value: KEYS.codeBlock, keywords: ["code", "```"] },
+  {
+    icon: <PilcrowIcon className="w-4 h-4" />,
+    label: "Text",
+    value: KEYS.p,
+    keywords: ["paragraph"],
+  },
+  {
+    icon: <Heading1Icon className="w-4 h-4" />,
+    label: "Heading 1",
+    value: KEYS.h1,
+    keywords: ["title", "h1"],
+  },
+  {
+    icon: <Heading2Icon className="w-4 h-4" />,
+    label: "Heading 2",
+    value: KEYS.h2,
+    keywords: ["subtitle", "h2"],
+  },
+  {
+    icon: <Heading3Icon className="w-4 h-4" />,
+    label: "Heading 3",
+    value: KEYS.h3,
+    keywords: ["h3"],
+  },
+  {
+    icon: <ListIcon className="w-4 h-4" />,
+    label: "Bulleted List",
+    value: KEYS.ul,
+    keywords: ["unordered", "ul"],
+  },
+  {
+    icon: <ListOrdered className="w-4 h-4" />,
+    label: "Numbered List",
+    value: KEYS.ol,
+    keywords: ["ordered", "ol"],
+  },
+  {
+    icon: <Square className="w-4 h-4" />,
+    label: "To-do List",
+    value: KEYS.listTodo,
+    keywords: ["checklist", "checkbox", "task"],
+  },
+  {
+    icon: <Quote className="w-4 h-4" />,
+    label: "Blockquote",
+    value: KEYS.blockquote,
+    keywords: ["quote"],
+  },
+  {
+    icon: <Code2 className="w-4 h-4" />,
+    label: "Code Block",
+    value: KEYS.codeBlock,
+    keywords: ["code", "```"],
+  },
   { icon: <Table className="w-4 h-4" />, label: "Table", value: KEYS.table },
-  { icon: <ChevronRightIcon className="w-4 h-4" />, label: "Toggle", value: KEYS.toggle, keywords: ["collapsible", "expandable"] },
-  { icon: <LightbulbIcon className="w-4 h-4" />, label: "Callout", value: KEYS.callout, keywords: ["note", "info"] },
-  { icon: <MinusIcon className="w-4 h-4" />, label: "Divider", value: KEYS.hr, keywords: ["separator", "line"] },
+  {
+    icon: <ChevronRightIcon className="w-4 h-4" />,
+    label: "Toggle",
+    value: KEYS.toggle,
+    keywords: ["collapsible", "expandable"],
+  },
+  {
+    icon: <LightbulbIcon className="w-4 h-4" />,
+    label: "Callout",
+    value: KEYS.callout,
+    keywords: ["note", "info"],
+  },
+  {
+    icon: <MinusIcon className="w-4 h-4" />,
+    label: "Divider",
+    value: KEYS.hr,
+    keywords: ["separator", "line"],
+  },
 ];
 
 function insertBlock(editor: PlateEditor, type: string) {
@@ -47,27 +107,25 @@ function insertBlock(editor: PlateEditor, type: string) {
   editor.tf.deleteBackward("block");
 
   if (type === KEYS.table) {
-    editor.tf.insertNodes(
-      {
-        type: KEYS.table,
-        children: [
-          {
-            type: KEYS.tr,
-            children: [
-              { type: KEYS.th, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
-              { type: KEYS.th, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
-            ],
-          },
-          {
-            type: KEYS.tr,
-            children: [
-              { type: KEYS.td, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
-              { type: KEYS.td, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
-            ],
-          },
-        ],
-      },
-    );
+    editor.tf.insertNodes({
+      type: KEYS.table,
+      children: [
+        {
+          type: KEYS.tr,
+          children: [
+            { type: KEYS.th, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
+            { type: KEYS.th, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
+          ],
+        },
+        {
+          type: KEYS.tr,
+          children: [
+            { type: KEYS.td, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
+            { type: KEYS.td, children: [{ type: KEYS.p, children: [{ text: "" }] }] },
+          ],
+        },
+      ],
+    });
     return;
   }
 
@@ -95,8 +153,7 @@ export function SlashInputElement(props: PlateElementProps<TComboboxInputElement
     const lower = search.toLowerCase();
     return SLASH_ITEMS.filter(
       (item) =>
-        item.label.toLowerCase().includes(lower) ||
-        item.keywords?.some((k) => k.includes(lower)),
+        item.label.toLowerCase().includes(lower) || item.keywords?.some((k) => k.includes(lower)),
     );
   }, [search]);
 
@@ -114,7 +171,7 @@ export function SlashInputElement(props: PlateElementProps<TComboboxInputElement
 
   // Track input changes through the element's text
   useEffect(() => {
-    const text = element.children?.[0]?.text as string || "";
+    const text = (element.children?.[0]?.text as string) || "";
     setSearch(text);
   }, [element.children]);
 

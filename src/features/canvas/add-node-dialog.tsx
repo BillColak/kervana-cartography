@@ -1,5 +1,3 @@
-import { createEdge } from "@/actions/edges";
-import { createNode } from "@/actions/nodes";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,17 +16,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { addNode, spotUnder } from "@/lib/node-actions";
 import { useStore } from "@/lib/store";
+import { childLevel as levelUnder } from "@/lib/tree";
 import type { NodeLevel } from "@/types/market";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface AddNodeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   parentId?: string | null;
 }
-
-const levelOrder: NodeLevel[] = ["root", "core-market", "submarket", "niche", "sub-niche"];
 
 const defaultColors: Record<NodeLevel, string> = {
   root: "#6b7280",
@@ -39,52 +37,36 @@ const defaultColors: Record<NodeLevel, string> = {
 };
 
 export function AddNodeDialog({ open, onOpenChange, parentId }: AddNodeDialogProps) {
-  const { nodes, addNode, addEdge } = useStore();
+  const { nodes, selectNode } = useStore();
   const [label, setLabel] = useState("");
   const [color, setColor] = useState("#3b82f6");
 
   const parentNode = parentId ? nodes.find((n) => n.id === parentId) : null;
 
-  // Auto-determine child level based on parent
-  const getChildLevel = (parentLevel: NodeLevel): NodeLevel => {
-    const currentIndex = levelOrder.indexOf(parentLevel);
-    return currentIndex < levelOrder.length - 1 ? levelOrder[currentIndex + 1] : parentLevel;
-  };
+  const childLevel = parentNode ? levelUnder(parentNode.level) : "root";
 
-  const childLevel = parentNode ? getChildLevel(parentNode.level) : "root";
+  // A new niche starts in its branch's colour.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the dialog opens
+  useEffect(() => {
+    if (open) {
+      setLabel("");
+      setColor(parentNode?.color ?? defaultColors[childLevel]);
+    }
+  }, [open]);
 
   const handleCreate = async () => {
     if (!label.trim()) return;
 
-    try {
-      // Calculate position (below parent or center)
-      const x = parentNode ? parentNode.x : 400;
-      const y = parentNode ? parentNode.y + 150 : 100;
-
-      // Create the node
-      const newNode = await createNode({
-        label: label.trim(),
-        level: childLevel,
-        color: color || defaultColors[childLevel],
-        parentId: parentId || null,
-        x,
-        y,
-      });
-
-      addNode(newNode);
-
-      // Create edge from parent to child
-      if (parentId) {
-        const edge = await createEdge(parentId, newNode.id, newNode.color);
-        addEdge(edge);
-      }
-
-      // Reset and close
-      setLabel("");
-      setColor(defaultColors[childLevel]);
+    const node = await addNode({
+      label: label.trim(),
+      level: childLevel,
+      color,
+      parentId: parentNode?.id ?? null,
+      ...(parentNode ? spotUnder(parentNode) : { x: 400, y: 100 }),
+    });
+    if (node) {
+      selectNode(node.id);
       onOpenChange(false);
-    } catch (error) {
-      console.error("Failed to create node:", error);
     }
   };
 
@@ -134,8 +116,8 @@ export function AddNodeDialog({ open, onOpenChange, parentId }: AddNodeDialogPro
                 className="w-20 h-10"
               />
               <Select value={color} onValueChange={setColor}>
-                <SelectTrigger className="flex-1">
-                  <SelectValue />
+                <SelectTrigger className="flex-1" aria-label="Preset color">
+                  <SelectValue placeholder="Same as the branch" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="#3b82f6">Blue</SelectItem>

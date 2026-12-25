@@ -1,57 +1,40 @@
+import { confirmDelete } from "@/lib/node-actions";
 import { useStore } from "@/lib/store";
 import { useEffect } from "react";
 
-interface ShortcutHandlers {
-  onAddNode?: () => void;
-  onFitView?: () => void;
-  onToggleResearch?: () => void;
-}
-
-export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
-  const { selectedNodeId, selectNode, toggleSidebar, view, setView, removeNode } = useStore();
-
+export function useKeyboardShortcuts(onFitView: () => void) {
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      // Don't trigger shortcuts when typing in inputs
+      // Don't trigger shortcuts when typing, or behind an open dialog
       const target = e.target as HTMLElement;
-      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) {
+      if (
+        target.isContentEditable ||
+        target.closest("input, textarea, select, [role=dialog], [role=menu], [role=listbox]")
+      ) {
         return;
       }
 
-      const ctrl = e.ctrlKey || e.metaKey;
+      const s = useStore.getState();
+      const run = {
+        n: () => s.setAddDialogOpen(true),
+        f: () => document.querySelector<HTMLInputElement>('input[placeholder^="Search"]')?.focus(),
+        e: () => s.setView(s.view === "split" ? "canvas" : "split"),
+        "\\": s.toggleSidebar,
+        l: onFitView,
+        r: () => s.setShowResearch(!s.showResearch),
+      }[e.key];
 
-      if (ctrl && e.key === "n") {
+      if ((e.ctrlKey || e.metaKey) && run) {
         e.preventDefault();
-        handlers.onAddNode?.();
-      } else if (ctrl && e.key === "f") {
-        e.preventDefault();
-        // Focus search — handled by toolbar
-        const searchInput = document.querySelector<HTMLInputElement>(
-          'input[placeholder*="Search"]',
-        );
-        searchInput?.focus();
-      } else if (ctrl && e.key === "e") {
-        e.preventDefault();
-        setView(view === "split" ? "canvas" : "split");
-      } else if (ctrl && e.key === "\\") {
-        e.preventDefault();
-        toggleSidebar();
-      } else if (ctrl && e.key === "l") {
-        e.preventDefault();
-        handlers.onFitView?.();
-      } else if (ctrl && e.key === "r") {
-        e.preventDefault();
-        handlers.onToggleResearch?.();
+        run();
       } else if (e.key === "Escape") {
-        selectNode(null);
-      } else if (e.key === "Delete" && selectedNodeId) {
-        if (window.confirm("Delete this node and all its children?")) {
-          removeNode(selectedNodeId);
-        }
+        s.selectNode(null);
+      } else if (e.key === "Delete" && s.selectedNodeId && s.mode === "explore") {
+        confirmDelete(s.selectedNodeId);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handlers, selectedNodeId, selectNode, toggleSidebar, view, setView, removeNode]);
+  }, [onFitView]);
 }

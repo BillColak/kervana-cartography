@@ -1,11 +1,56 @@
 [
-  { "id": "swot", "name": "SWOT", "weight": 15, "question": "Do your strengths fit this market's openings?" },
-  { "id": "vrio", "name": "VRIO", "weight": 15, "question": "Do you have an advantage that lasts?" },
-  { "id": "porters-5", "name": "Porter's Five Forces", "weight": 10, "question": "How hard is it to make money in this industry?" },
-  { "id": "tam-sam-som", "name": "TAM / SAM / SOM", "weight": 10, "question": "How big is the market, and your slice of it?" },
-  { "id": "barriers", "name": "Barriers to Entry", "weight": 10, "question": "How hard is it for you to get in?" },
-  { "id": "jtbd", "name": "Jobs to Be Done", "weight": 10, "question": "Which jobs are people badly served on today?" },
-  { "id": "blue-ocean", "name": "Blue Ocean", "weight": 10, "question": "Where can you be clearly different?" },
-  { "id": "bcg", "name": "BCG Matrix", "weight": 5, "question": "Is this market growing, and what share could you hold?" },
-  { "id": "lean-canvas", "name": "Lean Canvas", "weight": 5, "question": "Does the whole business fit on one page?" }
+  {
+    "id": "swot",
+    "name": "SWOT",
+    "weight": 15,
+    "question": "Do your strengths fit this market's openings?"
+  },
+  {
+    "id": "vrio",
+    "name": "VRIO",
+    "weight": 15,
+    "question": "Do you have an advantage that lasts?"
+  },
+  {
+    "id": "porters-5",
+    "name": "Porter's Five Forces",
+    "weight": 10,
+    "question": "How hard is it to make money in this industry?"
+  },
+  {
+    "id": "tam-sam-som",
+    "name": "TAM / SAM / SOM",
+    "weight": 10,
+    "question": "How big is the market, and your slice of it?"
+  },
+  {
+    "id": "barriers",
+    "name": "Barriers to Entry",
+    "weight": 10,
+    "question": "How hard is it for you to get in?"
+  },
+  {
+    "id": "jtbd",
+    "name": "Jobs to Be Done",
+    "weight": 10,
+    "question": "Which jobs are people badly served on today?"
+  },
+  {
+    "id": "blue-ocean",
+    "name": "Blue Ocean",
+    "weight": 10,
+    "question": "Where can you be clearly different?"
+  },
+  {
+    "id": "bcg",
+    "name": "BCG Matrix",
+    "weight": 5,
+    "question": "Is this market growing, and what share could you hold?"
+  },
+  {
+    "id": "lean-canvas",
+    "name": "Lean Canvas",
+    "weight": 5,
+    "question": "Does the whole business fit on one page?"
+  }
 ]

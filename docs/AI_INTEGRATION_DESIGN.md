@@ -1,5 +1,7 @@
 # Kervana AI Integration Design Document
 
+> An early plan, kept for its reasoning. For the app as it is, see [the wiki](wiki/Home.md).
+
 ## 1. Overview
 **Goal**: Transform Kervana from a manual mapping tool into an active research assistant. The AI will autonomously expand market branches, discover hidden pain points, validate niche viability, and enable semantic search across user notes.
 

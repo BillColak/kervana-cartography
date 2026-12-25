@@ -1,4 +1,3 @@
-import { deleteNode } from "@/actions/nodes";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -8,10 +7,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { confirmDelete } from "@/lib/node-actions";
 import { useStore } from "@/lib/store";
+import { childrenByParent, descendantIds, pathTo, rootsOf } from "@/lib/tree";
 import { cn } from "@/lib/utils";
+import type { MarketNodeData } from "@/types/market";
 import { ChevronDown, ChevronRight, MoreHorizontal, Search, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const statusIndicators: Record<string, string> = {
   "not-started": "bg-gray-400",
@@ -26,13 +28,34 @@ const statusLabels: Record<string, string> = {
 };
 
 export function AppSidebar() {
-  const { nodes, selectedNodeId, selectNode, removeNode, setView } = useStore();
-  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set(nodes.map((n) => n.id)));
+  const { nodes, selectedNodeId, selectNode, setMode, setView, setAddDialogOpen } = useStore();
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");
+  const selectedRow = useRef<HTMLDivElement>(null);
 
-  const rootNodes = nodes.filter((n) => n.level === "root");
+  const rootNodes = useMemo(() => rootsOf(nodes), [nodes]);
+  const children = useMemo(() => childrenByParent(nodes), [nodes]);
+  const counts = useMemo(
+    () => new Map(nodes.map((n) => [n.id, descendantIds(nodes, n.id).size])),
+    [nodes],
+  );
 
-  const getChildren = (parentId: string) => nodes.filter((n) => n.parentId === parentId);
+  // Open the first two levels once the map has loaded.
+  const loaded = nodes.length > 0;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the first time there are nodes
+  useEffect(() => {
+    const first = rootNodes.flatMap((r) => [r, ...(children.get(r.id) ?? [])]);
+    setExpandedNodes(new Set(first.map((n) => n.id)));
+  }, [loaded]);
+
+  // Selecting a niche anywhere else opens the way to it here.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the selection changes
+  useEffect(() => {
+    const above = pathTo(nodes, selectedNodeId).slice(0, -1);
+    if (above.length > 0) setExpandedNodes((prev) => new Set([...prev, ...above.map((n) => n.id)]));
+    const timer = setTimeout(() => selectedRow.current?.scrollIntoView({ block: "nearest" }), 0);
+    return () => clearTimeout(timer);
+  }, [selectedNodeId]);
 
   const toggleExpanded = (nodeId: string) => {
     setExpandedNodes((prev) => {
@@ -49,11 +72,6 @@ export function AppSidebar() {
   const expandAll = () => setExpandedNodes(new Set(nodes.map((n) => n.id)));
   const collapseAll = () => setExpandedNodes(new Set());
 
-  const countDescendants = (nodeId: string): number => {
-    const children = getChildren(nodeId);
-    return children.length + children.reduce((sum, child) => sum + countDescendants(child.id), 0);
-  };
-
   // Filter nodes by label
   const matchesFilter = useMemo(() => {
     if (!filter.trim()) return new Set(nodes.map((n) => n.id));
@@ -65,59 +83,40 @@ export function AppSidebar() {
         node.label.toLowerCase().includes(term) ||
         node.tags.some((t) => t.toLowerCase().includes(term))
       ) {
-        // Add this node and all ancestors
-        matching.add(node.id);
-        let current = node;
-        while (current.parentId) {
-          matching.add(current.parentId);
-          const parent = nodes.find((n) => n.id === current.parentId);
-          if (!parent) break;
-          current = parent;
-        }
+        for (const n of pathTo(nodes, node.id)) matching.add(n.id);
       }
     }
     return matching;
   }, [filter, nodes]);
 
-  const handleDelete = async (nodeId: string, label: string) => {
-    const descendants = countDescendants(nodeId);
-    const msg =
-      descendants > 0
-        ? `Delete "${label}" and ${descendants} child node${descendants > 1 ? "s" : ""}?`
-        : `Delete "${label}"?`;
-
-    if (window.confirm(msg)) {
-      try {
-        await deleteNode(nodeId);
-        removeNode(nodeId);
-      } catch (err) {
-        console.error("Delete failed:", err);
-      }
-    }
-  };
-
   const handleEditNode = (nodeId: string) => {
     selectNode(nodeId);
+    setMode("explore");
     setView("split");
+  };
+
+  const handleAddChild = (nodeId: string) => {
+    selectNode(nodeId);
+    setAddDialogOpen(true);
   };
 
   // Stats
   const totalNodes = nodes.length;
   const completedNodes = nodes.filter((n) => n.researchStatus === "complete").length;
 
-  const renderNode = (node: (typeof nodes)[0], depth = 0) => {
+  const renderNode = (node: MarketNodeData, depth = 0) => {
     if (!matchesFilter.has(node.id)) return null;
 
-    const children = getChildren(node.id);
-    const visibleChildren = children.filter((c) => matchesFilter.has(c.id));
+    const visibleChildren = (children.get(node.id) ?? []).filter((c) => matchesFilter.has(c.id));
     const isSelected = node.id === selectedNodeId;
-    const isExpanded = expandedNodes.has(node.id);
+    const isExpanded = expandedNodes.has(node.id) || filter.trim() !== "";
     const hasChildren = visibleChildren.length > 0;
-    const descendantCount = countDescendants(node.id);
+    const descendantCount = counts.get(node.id) ?? 0;
 
     return (
       <div key={node.id}>
         <div
+          ref={isSelected ? selectedRow : undefined}
           className={cn(
             "w-full text-left px-2 py-1.5 text-sm rounded flex items-center gap-1.5 group cursor-pointer transition-colors",
             isSelected
@@ -129,6 +128,7 @@ export function AppSidebar() {
           {/* Expand/collapse toggle */}
           <button
             type="button"
+            aria-label={isExpanded ? `Close ${node.label}` : `Open ${node.label}`}
             className="flex-shrink-0 hover:bg-gray-200 dark:hover:bg-gray-600 rounded p-0.5"
             onClick={(e) => {
               e.stopPropagation();
@@ -195,13 +195,14 @@ export function AppSidebar() {
           )}
 
           {/* Actions */}
-          <div className="flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity flex items-center">
+          <div className="flex-shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex items-center">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   size="sm"
                   variant="ghost"
                   className="h-5 w-5 p-0"
+                  aria-label={`More for ${node.label}`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <MoreHorizontal className="w-3 h-3" />
@@ -209,11 +210,13 @@ export function AppSidebar() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={() => handleEditNode(node.id)}>Edit</DropdownMenuItem>
-                <DropdownMenuItem>Add Child</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleAddChild(node.id)}>
+                  Add Child
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="text-red-600 dark:text-red-400"
-                  onClick={() => handleDelete(node.id, node.label)}
+                  onClick={() => confirmDelete(node.id)}
                 >
                   <Trash2 className="w-3 h-3 mr-2" />
                   Delete
@@ -234,7 +237,10 @@ export function AppSidebar() {
       {/* Header */}
       <div className="p-3 border-b border-gray-200 dark:border-gray-700">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-semibold">Market Tree</h2>
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <img src="/icon.svg" alt="" className="h-6 w-6" />
+            Kervana
+          </h2>
           <div className="flex gap-1">
             <Button
               size="sm"

@@ -1,7 +1,5 @@
-import { createNode, updateNode } from "@/actions/nodes";
-import { createEdge } from "@/actions/edges";
-import { embedNode, findSimilarNodes } from "@/actions/embeddings";
-import { useErrorStore } from "@/lib/error-store";
+import { type SimilarNode, embedNode, findSimilarNodes } from "@/actions/embeddings";
+import type { ResearchType } from "@/actions/research";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -12,241 +10,195 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useErrorStore } from "@/lib/error-store";
+import { addNode, confirmDelete, saveNode } from "@/lib/node-actions";
 import { useResearchStore } from "@/lib/research-store";
 import { useStore } from "@/lib/store";
-import type { MarketNodeData, ResearchStatus } from "@/types/market";
+import { childrenByParent } from "@/lib/tree";
+import type { ResearchStatus } from "@/types/market";
+import { useState } from "react";
 
-interface CanvasContextMenuProps {
-  children: React.ReactNode;
-  onAddRootNode: () => void;
-  onAddChildNode: (parentId: string) => void;
-  onDeleteNode: (nodeId: string) => void;
-  onFitView: () => void;
-  selectedNode: MarketNodeData | null;
-}
+const COLORS = [
+  ["Blue", "#3b82f6"],
+  ["Cyan", "#06B6D4"],
+  ["Green", "#10b981"],
+  ["Yellow", "#eab308"],
+  ["Purple", "#A855F7"],
+  ["Red", "#EF4444"],
+  ["Gray", "#6B7280"],
+];
 
+const STATUSES: [string, ResearchStatus, string][] = [
+  ["Not Started", "not-started", "bg-gray-400"],
+  ["In Progress", "in-progress", "bg-yellow-400"],
+  ["Complete", "complete", "bg-green-400"],
+];
+
+/** Right-click menu for the canvas. Right-clicking a node selects it first, so this acts on the selection. */
 export function CanvasContextMenu({
   children,
-  onAddRootNode,
-  onAddChildNode,
-  onDeleteNode,
   onFitView,
-  selectedNode,
-}: CanvasContextMenuProps) {
-  const { setView, selectNode, updateNode: updateStoreNode, addNode, addEdge } = useStore();
-  const { startNodeResearch, isNodeResearching } = useResearchStore();
+}: { children: React.ReactNode; onFitView: () => void }) {
+  const { nodes, selectedNodeId, selectNode, setView, setMode, setShowResearch, setAddDialogOpen } =
+    useStore();
+  const node = nodes.find((n) => n.id === selectedNodeId);
+  const { run, running } = useResearchStore();
   const pushError = useErrorStore((s) => s.pushError);
-  const isResearching = selectedNode ? isNodeResearching(selectedNode.id) : false;
+  const [similar, setSimilar] = useState<{ label: string; items: SimilarNode[] } | null>(null);
 
-  const handleEdit = () => {
-    if (selectedNode) {
-      selectNode(selectedNode.id);
-      setView("split");
-    }
+  const research = (type: ResearchType) => {
+    if (!node) return;
+    setShowResearch(true);
+    run(node.id, type);
   };
 
-  const handleAddChild = () => {
-    if (selectedNode) {
-      onAddChildNode(selectedNode.id);
-    }
+  const duplicate = async () => {
+    if (!node) return;
+    const copy = await addNode(
+      {
+        label: `${node.label} (copy)`,
+        level: node.level,
+        color: node.color,
+        parentId: node.parentId,
+        x: node.x + 250,
+        y: node.y,
+      },
+      {
+        markdown: node.markdown,
+        tags: node.tags,
+        painPoints: node.painPoints,
+        audiences: node.audiences,
+        competition: node.competition ?? undefined,
+      },
+    );
+    if (copy) selectNode(copy.id);
   };
 
-  const handleChangeColor = (color: string) => {
-    if (selectedNode) {
-      updateNode(selectedNode.id, { color })
-        .then((updatedNode) => {
-          updateStoreNode(selectedNode.id, updatedNode);
-        })
-        .catch((err) => pushError(String(err), "change color"));
-    }
-  };
-
-  const handleSetResearchStatus = (status: ResearchStatus) => {
-    if (selectedNode) {
-      updateNode(selectedNode.id, { researchStatus: status })
-        .then((updatedNode) => {
-          updateStoreNode(selectedNode.id, updatedNode);
-        })
-        .catch((err) => pushError(String(err), "set research status"));
-    }
-  };
-
-  const handleDuplicate = async () => {
-    if (!selectedNode) return;
+  const findSimilar = async () => {
+    if (!node) return;
     try {
-      const newNode = await createNode({
-        label: `${selectedNode.label} (copy)`,
-        level: selectedNode.level,
-        color: selectedNode.color,
-        parentId: selectedNode.parentId,
-        x: selectedNode.x + 250,
-        y: selectedNode.y,
-      });
-      // Copy over metadata
-      const updated = await updateNode(newNode.id, {
-        markdown: selectedNode.markdown,
-        tags: selectedNode.tags,
-        painPoints: selectedNode.painPoints,
-        audiences: selectedNode.audiences,
-        competition: selectedNode.competition,
-      });
-      addNode(updated);
-
-      // If it has a parent, create edge too
-      if (selectedNode.parentId) {
-        const edge = await createEdge(selectedNode.parentId, newNode.id, selectedNode.color);
-        addEdge(edge);
-      }
-      selectNode(newNode.id);
+      await embedNode(node.id);
+      setSimilar({ label: node.label, items: await findSimilarNodes(node.id) });
     } catch (err) {
-      pushError(String(err), "duplicate node");
+      pushError(String(err), "find similar niches");
     }
   };
 
-  const handleDelete = () => {
-    if (selectedNode) {
-      onDeleteNode(selectedNode.id);
-    }
-  };
+  const hasChildren = node && childrenByParent(nodes).has(node.id);
+  const busy = node ? node.id in running : false;
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="w-48">
-        {selectedNode ? (
-          // Node context menu
-          <>
-            <ContextMenuItem onClick={handleEdit}>Edit</ContextMenuItem>
-            <ContextMenuItem onClick={handleAddChild}>Add Child</ContextMenuItem>
-            <ContextMenuItem onClick={handleDuplicate}>Duplicate</ContextMenuItem>
-
-            <ContextMenuSeparator />
-
-            <ContextMenuItem
-              onClick={() => selectedNode && startNodeResearch(selectedNode.id, "EXPAND")}
-              disabled={isResearching}
-            >
-              {isResearching ? "Researching..." : "🧠 Expand with AI"}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => selectedNode && startNodeResearch(selectedNode.id, "PAIN_POINTS")}
-              disabled={isResearching}
-            >
-              🎯 Discover Pain Points
-            </ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => selectedNode && startNodeResearch(selectedNode.id, "VALIDATE")}
-              disabled={isResearching}
-            >
-              📊 Validate Niche
-            </ContextMenuItem>
-
-            <ContextMenuSeparator />
-
-            <ContextMenuItem
-              onClick={async () => {
-                if (!selectedNode) return;
-                try {
-                  await embedNode(selectedNode.id);
-                  const similar = await findSimilarNodes(selectedNode.id);
-                  if (similar.length > 0) {
-                    const msg = similar
-                      .map((s) => `${s.label} (${Math.round(s.similarity * 100)}%)`)
-                      .join("\n");
-                    alert(`Similar nodes to "${selectedNode.label}":\n\n${msg}`);
-                  } else {
-                    alert("No similar nodes found. Try embedding all nodes first.");
-                  }
-                } catch (e) {
-                  pushError(String(e), "find similar nodes");
-                }
-              }}
-            >
-              🔍 Find Similar Nodes
-            </ContextMenuItem>
-
-            <ContextMenuSeparator />
-
-            <ContextMenuSub>
-              <ContextMenuSubTrigger>Change Color</ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                <ContextMenuItem onClick={() => handleChangeColor("#3b82f6")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 rounded bg-blue-500" />
-                    <span>Blue</span>
-                  </div>
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+        <ContextMenuContent className="w-52">
+          {node ? (
+            <>
+              <ContextMenuItem onClick={() => setView("split")}>Edit</ContextMenuItem>
+              <ContextMenuItem onClick={() => setAddDialogOpen(true)}>Add Child</ContextMenuItem>
+              <ContextMenuItem onClick={duplicate}>Duplicate</ContextMenuItem>
+              {hasChildren && (
+                <ContextMenuItem onClick={() => saveNode(node.id, { collapsed: !node.collapsed })}>
+                  {node.collapsed ? "Unfold branch" : "Fold branch"}
                 </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleChangeColor("#10b981")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 rounded bg-green-500" />
-                    <span>Green</span>
-                  </div>
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleChangeColor("#eab308")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 rounded bg-yellow-500" />
-                    <span>Yellow</span>
-                  </div>
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleChangeColor("#a855f7")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 rounded bg-purple-500" />
-                    <span>Purple</span>
-                  </div>
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleChangeColor("#ef4444")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 rounded bg-red-500" />
-                    <span>Red</span>
-                  </div>
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleChangeColor("#6b7280")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-4 h-4 rounded bg-gray-500" />
-                    <span>Gray</span>
-                  </div>
-                </ContextMenuItem>
-              </ContextMenuSubContent>
-            </ContextMenuSub>
+              )}
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => research("EXPAND")} disabled={busy}>
+                Suggest sub-niches
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => research("PAIN_POINTS")} disabled={busy}>
+                Find pain points
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => research("VALIDATE")} disabled={busy}>
+                Validate niche
+              </ContextMenuItem>
+              <ContextMenuItem onClick={findSimilar}>Find similar niches</ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => setMode("evaluate")}>Evaluate fit</ContextMenuItem>
+              <ContextMenuItem onClick={() => setMode("execute")}>
+                Plan the 24 steps
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuSub>
+                <ContextMenuSubTrigger>Change Color</ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  {COLORS.map(([name, color]) => (
+                    <ContextMenuItem key={color} onClick={() => saveNode(node.id, { color })}>
+                      <div className="w-4 h-4 mr-2 rounded" style={{ backgroundColor: color }} />
+                      {name}
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
+              <ContextMenuSub>
+                <ContextMenuSubTrigger>Set Research Status</ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  {STATUSES.map(([name, researchStatus, dot]) => (
+                    <ContextMenuItem
+                      key={researchStatus}
+                      onClick={() => saveNode(node.id, { researchStatus })}
+                    >
+                      <div className={`w-3 h-3 mr-2 rounded-full ${dot}`} />
+                      {name}
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                onClick={() => confirmDelete(node.id)}
+                className="text-red-600 dark:text-red-400"
+              >
+                Delete
+              </ContextMenuItem>
+            </>
+          ) : (
+            <>
+              <ContextMenuItem onClick={() => setAddDialogOpen(true)}>
+                Add Root Node
+              </ContextMenuItem>
+              <ContextMenuItem onClick={onFitView}>Fit View</ContextMenuItem>
+            </>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
 
-            <ContextMenuSub>
-              <ContextMenuSubTrigger>Set Research Status</ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                <ContextMenuItem onClick={() => handleSetResearchStatus("not-started")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded-full bg-gray-400" />
-                    <span>Not Started</span>
-                  </div>
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleSetResearchStatus("in-progress")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded-full bg-yellow-400" />
-                    <span>In Progress</span>
-                  </div>
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => handleSetResearchStatus("complete")}>
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded-full bg-green-400" />
-                    <span>Complete</span>
-                  </div>
-                </ContextMenuItem>
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-
-            <ContextMenuSeparator />
-
-            <ContextMenuItem onClick={handleDelete} className="text-red-600">
-              Delete
-            </ContextMenuItem>
-          </>
-        ) : (
-          // Canvas context menu
-          <>
-            <ContextMenuItem onClick={onAddRootNode}>Add Root Node</ContextMenuItem>
-            <ContextMenuItem onClick={onFitView}>Fit View</ContextMenuItem>
-          </>
-        )}
-      </ContextMenuContent>
-    </ContextMenu>
+      <Dialog open={similar !== null} onOpenChange={() => setSimilar(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Similar to {similar?.label}</DialogTitle>
+            <DialogDescription>
+              {similar?.items.length
+                ? "Compared by meaning, using name, notes and pain points."
+                : "Nothing to compare with yet. Press Embed in the toolbar first."}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="space-y-1">
+            {similar?.items.map((s) => (
+              <li key={s.nodeId}>
+                <button
+                  type="button"
+                  className="flex w-full justify-between rounded-md px-3 py-2 text-sm hover:bg-muted"
+                  onClick={() => {
+                    selectNode(s.nodeId);
+                    setSimilar(null);
+                  }}
+                >
+                  <span>{s.label}</span>
+                  <span className="text-muted-foreground">{Math.round(s.similarity * 100)}%</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

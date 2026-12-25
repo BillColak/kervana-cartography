@@ -14,6 +14,10 @@ export interface MarketNodeData extends Record<string, unknown> {
   marketSize?: string;
   competition?: CompetitionLevel;
   validationScore?: number;
+  /** Founder-market fit from Evaluate mode, 0-100. */
+  fitScore?: number | null;
+  /** Children are folded away on the canvas. */
+  collapsed?: boolean;
   parentId: string | null;
   researchStatus: ResearchStatus;
   x: number;
@@ -43,6 +47,7 @@ export interface CreateNodeInput {
 export interface UpdateNodeInput {
   label?: string;
   color?: string;
+  collapsed?: boolean;
   markdown?: string;
   tags?: string[];
   painPoints?: string[];

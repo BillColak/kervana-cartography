@@ -1,8 +1,4 @@
-import {
-  CodeBlockPlugin,
-  CodeLinePlugin,
-  CodeSyntaxPlugin,
-} from "@platejs/code-block/react";
+import { CodeBlockPlugin, CodeLinePlugin, CodeSyntaxPlugin } from "@platejs/code-block/react";
 import { all, createLowlight } from "lowlight";
 
 import {

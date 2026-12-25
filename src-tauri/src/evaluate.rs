@@ -319,7 +319,8 @@ pub fn report(conn: &Connection, node_id: &str) -> Result<String, String> {
 // ─── Prompts ───
 
 const HONESTY: &str = "You have no web access. Treat every number as your own estimate and say what it rests on. \
-Never invent sources, studies, quotes or named customers. Be blunt about weak spots: a flattering analysis is useless.";
+Never invent sources, studies, quotes or named customers. Be blunt about weak spots: a flattering analysis is useless. \
+Use plain, sober words, no drama or metaphors.";
 
 fn shape(framework: &str) -> &'static str {
     match framework {

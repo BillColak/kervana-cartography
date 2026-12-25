@@ -14,10 +14,8 @@ export function ErrorToast() {
           className="bg-red-600 text-white px-4 py-3 rounded-lg shadow-lg flex items-start gap-3 animate-in slide-in-from-right"
         >
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium truncate">{err.message}</p>
-            {err.context && (
-              <p className="text-xs text-red-200 mt-0.5">{err.context}</p>
-            )}
+            <p className="text-sm font-medium break-words line-clamp-6">{err.message}</p>
+            {err.context && <p className="text-xs text-red-200 mt-0.5">{err.context}</p>}
           </div>
           <button
             type="button"

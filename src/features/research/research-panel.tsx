@@ -1,6 +1,6 @@
 import type {
   PainPointResult,
-  ResearchJob,
+  ResearchType,
   SubNicheSuggestion,
   ValidationResult,
 } from "@/actions/research";
@@ -9,82 +9,123 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useResearchStore } from "@/lib/research-store";
+import { addSuggestion } from "@/lib/node-actions";
+import { latestResult, useResearchStore } from "@/lib/research-store";
 import { useStore } from "@/lib/store";
-import { parseJsonResponse } from "@/lib/utils";
-import { Brain, Loader2, Target, TrendingUp } from "lucide-react";
-import { useEffect } from "react";
+import type { MarketNodeData } from "@/types/market";
+import { Brain, Check, Loader2, Plus, Target } from "lucide-react";
+import { useEffect, useState } from "react";
 
 export function ResearchPanel() {
-  const { nodes, selectedNodeId } = useStore();
-  const { startNodeResearch, loadNodeResults, isNodeResearching, getNodeResults } =
-    useResearchStore();
-
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId);
-  const isResearching = selectedNodeId ? isNodeResearching(selectedNodeId) : false;
+  const node = useStore((s) => s.nodes.find((n) => n.id === s.selectedNodeId));
+  const { running, results, run, loadResults } = useResearchStore();
+  const [tab, setTab] = useState<ResearchType>("EXPAND");
+  const nodeId = node?.id;
+  const active = nodeId ? running[nodeId] : undefined;
 
   useEffect(() => {
-    if (selectedNodeId) {
-      loadNodeResults(selectedNodeId);
-    }
-  }, [selectedNodeId, loadNodeResults]);
+    if (nodeId) loadResults(nodeId);
+  }, [nodeId, loadResults]);
 
-  if (!selectedNode) {
+  // Started from the right-click menu: show the tab the answer will appear in.
+  useEffect(() => {
+    if (active) setTab(active);
+  }, [active]);
+
+  if (!node) {
     return (
-      <div className="flex items-center justify-center h-full text-gray-500 p-4">
+      <div className="flex items-center justify-center h-full border-l text-muted-foreground p-4">
         Select a node to run AI research
       </div>
     );
   }
 
-  const expandResult = getNodeResults(selectedNode.id, "EXPAND");
-  const painResult = getNodeResults(selectedNode.id, "PAIN_POINTS");
-  const validateResult = getNodeResults(selectedNode.id, "VALIDATE");
+  const jobs = results[node.id];
+  const runButton = (label: string, type: ResearchType) => (
+    <Button
+      onClick={() => run(node.id, type)}
+      disabled={!!active}
+      className="w-full"
+      variant="outline"
+    >
+      {active === type ? (
+        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+      ) : (
+        <Brain className="w-4 h-4 mr-2" />
+      )}
+      {active === type ? "Researching..." : label}
+    </Button>
+  );
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700 overflow-y-auto">
-      <div className="p-4 border-b border-gray-200">
+    <div className="h-full flex flex-col bg-background border-l overflow-y-auto">
+      <div className="p-4 border-b">
         <h3 className="font-semibold flex items-center gap-2">
           <Brain className="w-4 h-4" />
           AI Research
         </h3>
-        <p className="text-sm text-gray-500 mt-1">{selectedNode.label}</p>
+        <p className="text-sm text-muted-foreground mt-1">{node.label}</p>
+        <p className="text-xs text-muted-foreground mt-1">
+          The AI's own estimates. It can't look things up, so check before you rely on them.
+        </p>
       </div>
 
-      <Tabs defaultValue="expand" className="flex-1">
-        <TabsList className="w-full justify-start px-4 pt-2">
-          <TabsTrigger value="expand" className="text-xs">
+      <Tabs
+        value={tab}
+        onValueChange={(v) => setTab(v as ResearchType)}
+        className="flex-1 px-4 pt-3"
+      >
+        <TabsList className="w-full">
+          <TabsTrigger value="EXPAND" className="flex-1 text-xs px-2">
             Sub-Niches
           </TabsTrigger>
-          <TabsTrigger value="pain" className="text-xs">
+          <TabsTrigger value="PAIN_POINTS" className="flex-1 text-xs px-2">
             Pain Points
           </TabsTrigger>
-          <TabsTrigger value="validate" className="text-xs">
+          <TabsTrigger value="VALIDATE" className="flex-1 text-xs px-2">
             Validation
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="expand" className="p-4 space-y-3">
-          <ExpandTab
-            result={expandResult}
-            isResearching={isResearching}
-            onRun={() => startNodeResearch(selectedNode.id, "EXPAND")}
+        <TabsContent value="EXPAND" className="py-3 space-y-3">
+          {runButton("Suggest sub-niches", "EXPAND")}
+          <Suggestions
+            parent={node}
+            suggestions={
+              latestResult<{ suggestions: SubNicheSuggestion[] }>(jobs, "EXPAND")?.suggestions ?? []
+            }
           />
         </TabsContent>
 
-        <TabsContent value="pain" className="p-4 space-y-3">
-          <PainPointsTab
-            result={painResult}
-            isResearching={isResearching}
-            onRun={() => startNodeResearch(selectedNode.id, "PAIN_POINTS")}
-          />
+        <TabsContent value="PAIN_POINTS" className="py-3 space-y-3">
+          {runButton("Find pain points", "PAIN_POINTS")}
+          {latestResult<{ pain_points: PainPointResult[] }>(jobs, "PAIN_POINTS")?.pain_points.map(
+            (p) => (
+              <Card key={p.frustration}>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm">{p.frustration}</CardTitle>
+                  <Badge
+                    variant={p.severity >= 7 ? "destructive" : "secondary"}
+                    className="w-fit text-xs"
+                  >
+                    Severity {Math.round(p.severity)}/10
+                  </Badge>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs text-muted-foreground">
+                  <p>
+                    Might sound like: <span className="italic">&ldquo;{p.user_quote}&rdquo;</span>
+                  </p>
+                  <p>{p.why_solutions_fail}</p>
+                </CardContent>
+              </Card>
+            ),
+          )}
         </TabsContent>
 
-        <TabsContent value="validate" className="p-4 space-y-3">
-          <ValidationTab
-            result={validateResult}
-            isResearching={isResearching}
-            onRun={() => startNodeResearch(selectedNode.id, "VALIDATE")}
+        <TabsContent value="VALIDATE" className="py-3 space-y-3">
+          {runButton("Validate niche", "VALIDATE")}
+          <Validation
+            result={latestResult<{ validation: ValidationResult }>(jobs, "VALIDATE")?.validation}
           />
         </TabsContent>
       </Tabs>
@@ -92,51 +133,63 @@ export function ResearchPanel() {
   );
 }
 
-function RunButton({
-  label,
-  isResearching,
-  onRun,
-}: { label: string; isResearching: boolean; onRun: () => void }) {
-  return (
-    <Button onClick={onRun} disabled={isResearching} className="w-full" variant="outline">
-      {isResearching ? (
-        <>
-          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-          Researching...
-        </>
-      ) : (
-        <>
-          <Brain className="w-4 h-4 mr-2" />
-          {label}
-        </>
-      )}
-    </Button>
+function Suggestions({
+  parent,
+  suggestions,
+}: { parent: MarketNodeData; suggestions: SubNicheSuggestion[] }) {
+  const nodes = useStore((s) => s.nodes);
+  const [adding, setAdding] = useState(false);
+  const present = new Set(
+    nodes.filter((n) => n.parentId === parent.id).map((n) => n.label.toLowerCase()),
   );
-}
+  const missing = suggestions.filter((s) => !present.has(s.label.toLowerCase()));
 
-function ExpandTab({
-  result,
-  isResearching,
-  onRun,
-}: { result: ResearchJob | undefined; isResearching: boolean; onRun: () => void }) {
-  const suggestions = result?.resultJson
-    ? (parseJsonResponse<{ suggestions?: SubNicheSuggestion[] }>(result.resultJson).suggestions ?? [])
-    : [];
+  const add = async (items: SubNicheSuggestion[]) => {
+    setAdding(true);
+    // One at a time: each needs to see where the one before it was put.
+    for (const s of items) await addSuggestion(parent, s);
+    setAdding(false);
+  };
 
   return (
     <>
-      <RunButton label="Expand with AI" isResearching={isResearching} onRun={onRun} />
+      {missing.length > 1 && (
+        <Button size="sm" className="w-full gap-1.5" disabled={adding} onClick={() => add(missing)}>
+          <Plus className="w-4 h-4" />
+          Add all {missing.length} to the map
+        </Button>
+      )}
       {suggestions.map((s) => (
         <Card key={s.label}>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">{s.label}</CardTitle>
+            <div className="flex items-start justify-between gap-2">
+              <CardTitle className="text-sm">{s.label}</CardTitle>
+              {present.has(s.label.toLowerCase()) ? (
+                <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <Check className="w-3 h-3" /> On the map
+                </span>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-xs"
+                  disabled={adding}
+                  aria-label={`Add ${s.label}`}
+                  onClick={() => add([s])}
+                >
+                  Add
+                </Button>
+              )}
+            </div>
             <CardDescription className="text-xs">{s.description}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
             <div className="flex flex-wrap gap-1">
-              <Badge variant="outline" className="text-xs">
-                {s.competition_level}
-              </Badge>
+              {s.competition_level && (
+                <Badge variant="outline" className="text-xs">
+                  {s.competition_level} competition
+                </Badge>
+              )}
               {s.keywords.slice(0, 3).map((k) => (
                 <Badge key={k} variant="secondary" className="text-xs">
                   {k}
@@ -144,100 +197,45 @@ function ExpandTab({
               ))}
             </div>
             {s.pain_points.length > 0 && (
-              <div className="text-xs text-gray-600">
+              <p className="text-xs text-muted-foreground">
                 <Target className="w-3 h-3 inline mr-1" />
                 {s.pain_points[0]}
-              </div>
+              </p>
             )}
           </CardContent>
         </Card>
       ))}
-      {result && suggestions.length === 0 && (
-        <p className="text-sm text-gray-500">No suggestions found. Try again.</p>
-      )}
     </>
   );
 }
 
-function PainPointsTab({
-  result,
-  isResearching,
-  onRun,
-}: { result: ResearchJob | undefined; isResearching: boolean; onRun: () => void }) {
-  const painPoints = result?.resultJson
-    ? (parseJsonResponse<{ pain_points?: PainPointResult[] }>(result.resultJson).pain_points ?? [])
-    : [];
-
+function Validation({ result }: { result?: ValidationResult }) {
+  if (!result) return null;
   return (
-    <>
-      <RunButton label="Discover Pain Points" isResearching={isResearching} onRun={onRun} />
-      {painPoints.map((pp) => (
-        <Card key={pp.frustration}>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <Target className="w-3 h-3 text-red-500" />
-              {pp.frustration}
-            </CardTitle>
-            <div className="flex items-center gap-2 mt-1">
-              <Badge variant={pp.severity >= 7 ? "destructive" : "secondary"} className="text-xs">
-                Severity: {pp.severity}/10
-              </Badge>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <p className="text-xs italic text-gray-600">&ldquo;{pp.user_quote}&rdquo;</p>
-            <p className="text-xs text-gray-500">{pp.why_solutions_fail}</p>
-          </CardContent>
-        </Card>
-      ))}
-    </>
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-lg">{Math.round(result.final_score)}/100</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <ScoreBar label="Market depth" value={result.market_depth} />
+        <ScoreBar label="Competition (lower is better)" value={result.competition_intensity} />
+        <ScoreBar label="Pain severity" value={result.pain_severity} />
+        <ScoreBar label="Monetization" value={result.monetization_potential} />
+        <p className="text-xs text-muted-foreground">{result.summary}</p>
+      </CardContent>
+    </Card>
   );
 }
 
-function ValidationTab({
-  result,
-  isResearching,
-  onRun,
-}: { result: ResearchJob | undefined; isResearching: boolean; onRun: () => void }) {
-  const validation = result?.resultJson
-    ? (parseJsonResponse<{ validation?: ValidationResult }>(result.resultJson).validation ?? null)
-    : null;
-
-  return (
-    <>
-      <RunButton label="Validate Niche" isResearching={isResearching} onRun={onRun} />
-      {validation && (
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <TrendingUp className="w-5 h-5" />
-              Score: {Math.round(validation.final_score)}/100
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <ScoreBar label="Market Depth" value={validation.market_depth} max={10} />
-            <ScoreBar label="Competition" value={10 - validation.competition_intensity} max={10} />
-            <ScoreBar label="Pain Severity" value={validation.pain_severity} max={10} />
-            <ScoreBar label="Monetization" value={validation.monetization_potential} max={10} />
-            <p className="text-xs text-gray-600 mt-2">{validation.summary}</p>
-          </CardContent>
-        </Card>
-      )}
-    </>
-  );
-}
-
-function ScoreBar({ label, value, max }: { label: string; value: number; max: number }) {
-  const pct = (value / max) * 100;
+/** `value` is 0-1. */
+function ScoreBar({ label, value }: { label: string; value: number }) {
   return (
     <div className="space-y-1">
       <div className="flex justify-between text-xs">
-        <span className="text-gray-600">{label}</span>
-        <span className="font-medium">
-          {value.toFixed(1)}/{max}
-        </span>
+        <span className="text-muted-foreground">{label}</span>
+        <span className="font-medium">{(value * 10).toFixed(1)}/10</span>
       </div>
-      <Progress value={pct} className="h-2" />
+      <Progress value={value * 100} className="h-2" aria-label={label} />
     </div>
   );
 }
